@@ -2,9 +2,9 @@
 
 TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.rs/).
 
-The current preview opens a native window. Local shell sessions, SSH and SFTP
-are planned. Windows is the first release target. CI also builds the application
-on macOS and Linux.
+The preview starts a local terminal with Windows PowerShell on Windows and the
+default shell on macOS and Linux. Windows is the first release target. CI builds
+all three platforms. SSH and SFTP are currently exercised only by isolated tests.
 
 ## Build and run
 
@@ -27,6 +27,18 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 
 From the repository root, run `cargo run --locked`. Close the window to exit.
 To compile without launching the application, run `cargo build --locked`.
+
+Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
+`Ctrl+C` interrupts the foreground command when no text is selected. After the
+shell exits, the last screen stays visible until you close the window.
+
+## Tests
+
+Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. The SSH
+fixture uses an in-memory connection, a temporary host key and an echo-only
+shell. It needs no credentials or network listener.
+On a Windows desktop, also run the PowerShell and GPUI checks with
+`cargo test --locked --bin tem -- --ignored --test-threads=1`.
 
 ## License
 

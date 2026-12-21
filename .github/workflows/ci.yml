@@ -31,3 +31,10 @@ jobs:
 
       - name: Build TEM
         run: cargo build --locked
+
+      - name: Test terminal and isolated SSH channels
+        run: cargo test --locked
+
+      - name: Test Windows PowerShell with ConPTY
+        if: runner.os == 'Windows'
+        run: cargo test --locked --bin tem powershell_round_trip -- --ignored
