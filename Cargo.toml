@@ -1,0 +1,11 @@
+[package]
+name = "tem"
+version = "0.1.0"
+edition = "2024"
+description = "TEM, a desktop terminal built with Rust and GPUI"
+repository = "https://github.com/teiny/TEM"
+license-file = "LICENSE"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
