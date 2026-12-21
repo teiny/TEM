@@ -208,6 +208,18 @@ impl Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.host_dialog.is_some() {
+            return;
+        }
+        let stroke = &event.keystroke;
+        if stroke.modifiers.control
+            && stroke.modifiers.shift
+            && stroke.key.eq_ignore_ascii_case("h")
+        {
+            self.open_host_dialog(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let term = &self.screen.term;
         let action = key_action(
             event,

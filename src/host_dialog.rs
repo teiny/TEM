@@ -1,0 +1,481 @@
+use std::ops::Range;
+
+#[cfg(all(test, windows))]
+pub(super) mod desktop_test;
+
+use gpui::{
+    Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
+    Point, Task, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px, rgb, rgba,
+};
+
+use crate::{
+    Tem,
+    ssh::{Endpoint, Failure, Probe, Prompt, Verified},
+};
+
+enum State {
+    Input,
+    Checking,
+    Confirm(Prompt),
+    Done(Result<Verified, Failure>),
+}
+
+pub(crate) struct HostDialog {
+    parent: WeakEntity<Tem>,
+    focus: FocusHandle,
+    address: String,
+    selection: Range<usize>,
+    invalid: bool,
+    state: State,
+    task: Option<Task<()>>,
+}
+
+impl Tem {
+    pub(crate) fn open_host_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host_dialog.is_some() || !self.composition.text.is_empty() {
+            return;
+        }
+        let parent = cx.weak_entity();
+        self.host_dialog = Some(cx.new(|cx| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            HostDialog {
+                parent,
+                focus,
+                address: String::new(),
+                selection: 0..0,
+                invalid: false,
+                state: State::Input,
+                task: None,
+            }
+        }));
+        cx.notify();
+    }
+}
+
+impl HostDialog {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Dropping both the pending decision and task closes the worker channels.
+        self.state = State::Input;
+        self.task.take();
+        let _ = self.parent.update(cx, |tem, cx| {
+            tem.host_dialog = None;
+            window.focus(&tem.focus, cx);
+            cx.notify();
+        });
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Input) || self.invalid {
+            return;
+        }
+        let Ok(endpoint) = Endpoint::parse(&self.address) else {
+            self.invalid = true;
+            cx.notify();
+            return;
+        };
+        self.address = endpoint.to_string();
+        self.selection = self.address.len()..self.address.len();
+        match Probe::start(endpoint) {
+            Ok(probe) => {
+                self.state = State::Checking;
+                self.task = Some(cx.spawn(async move |view, cx| {
+                    if let Ok(prompt) = probe.prompts.recv().await
+                        && view
+                            .update(cx, |this, cx| {
+                                this.state = State::Confirm(prompt);
+                                cx.notify();
+                            })
+                            .is_err()
+                    {
+                        return;
+                    }
+                    let status = probe
+                        .result
+                        .recv()
+                        .await
+                        .unwrap_or(Err(Failure::Connection));
+                    let _ = view.update(cx, |this, cx| {
+                        this.state = State::Done(status);
+                        cx.notify();
+                    });
+                }));
+            }
+            Err(error) => self.state = State::Done(Err(error)),
+        }
+        cx.notify();
+    }
+
+    fn decide(&mut self, accept: bool, cx: &mut Context<Self>) {
+        // An event from the previous frame can arrive after the handshake timed out.
+        if !matches!(self.state, State::Confirm(_)) {
+            return;
+        }
+        if let State::Confirm(prompt) = std::mem::replace(&mut self.state, State::Checking) {
+            let _ = prompt.decision.send(accept);
+        }
+        cx.notify();
+    }
+
+    fn edit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        // Host labels use ASCII (punycode for international names). Reject a
+        // malformed paste as a whole instead of silently changing the target.
+        if !matches!(self.state, State::Input) {
+            return;
+        }
+        if self.address.get(range.clone()).is_none()
+            || !text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-:[]".contains(&b))
+            || self.address.len() - range.len() + text.len() > 260
+        {
+            self.invalid = true;
+        } else {
+            let caret = range.start + text.len();
+            self.address.replace_range(range, text);
+            self.selection = caret..caret;
+            self.invalid = false;
+        }
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if key == "escape" {
+            self.close(window, cx);
+        } else if matches!(self.state, State::Confirm(_))
+            && key == "enter"
+            && modifiers.control
+            && !event.is_held
+        {
+            self.decide(true, cx);
+        } else if matches!(self.state, State::Input) {
+            let selection = self.selection.clone();
+            let len = self.address.len();
+            match key {
+                "enter" if !event.is_held => self.start(cx),
+                "a" if modifiers.control || modifiers.platform => self.selection = 0..len,
+                "v" if modifiers.control || modifiers.platform => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        self.edit(selection, text.trim(), cx);
+                    }
+                }
+                "backspace" | "delete" => {
+                    let range = if !selection.is_empty() {
+                        selection
+                    } else if key == "backspace" {
+                        selection.start.saturating_sub(1)..selection.end
+                    } else {
+                        selection.start..(selection.end + 1).min(len)
+                    };
+                    self.edit(range, "", cx);
+                }
+                "left" | "right" | "home" | "end" => {
+                    let caret = match key {
+                        "home" => 0,
+                        "end" => len,
+                        "left" => selection
+                            .start
+                            .saturating_sub(usize::from(selection.is_empty())),
+                        _ => (selection.end + usize::from(selection.is_empty())).min(len),
+                    };
+                    self.selection = caret..caret;
+                }
+                _ => return, // Let GPUI deliver printable characters to the field.
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn field(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let focus = self.focus.clone();
+        let view = cx.entity();
+        let input = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+            },
+        );
+        let selected = !self.selection.is_empty();
+        div()
+            .relative()
+            .w_full()
+            .px_2()
+            .py_1()
+            .bg(rgb(0x181818))
+            .border_1()
+            .border_color(rgb(if self.invalid { 0xf48771 } else { 0x3794ff }))
+            .font_family("Consolas")
+            .text_size(px(14.))
+            .overflow_hidden()
+            .child(input.absolute().inset_0())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .child(
+                        div()
+                            .text_ellipsis_start()
+                            .child(self.address[..self.selection.start].to_owned()),
+                    )
+                    .when(!selected, |line| {
+                        line.child(div().flex_none().w(px(1.)).h(px(17.)).bg(rgb(0xf1f1f1)))
+                    })
+                    .when(selected, |line| {
+                        line.child(div().bg(rgb(0x264f78)).child(self.address.clone()))
+                    })
+                    .when(self.address.is_empty(), |line| {
+                        line.child(div().text_color(rgb(0x969696)).child("example.org:22"))
+                    })
+                    .child(self.address[self.selection.end..].to_owned()),
+            )
+    }
+}
+
+impl EntityInputHandler for HostDialog {
+    fn text_for_range(
+        &mut self,
+        r: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.address.get(r.clone())?;
+        *actual = Some(r);
+        Some(text.to_owned())
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.selection.clone(),
+            reversed: false,
+        })
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(range.unwrap_or_else(|| self.selection.clone()), text, cx);
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        _: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+fn button(label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(label)
+        .px_3()
+        .py_1()
+        .rounded_sm()
+        .cursor_pointer()
+        .bg(rgb(if primary { 0x0e639c } else { 0x383838 }))
+        .hover(move |b| b.bg(rgb(if primary { 0x1177bb } else { 0x484848 })))
+        .text_color(rgb(0xffffff))
+        .child(label)
+}
+
+fn code(text: &str, columns: usize) -> impl IntoElement {
+    // Fingerprints and normalized hostnames are ASCII. Never elide a suffix.
+    let rows = text
+        .as_bytes()
+        .chunks(columns)
+        .map(|part| div().child(String::from_utf8_lossy(part).into_owned()));
+    div()
+        .flex()
+        .flex_col()
+        .font_family("Consolas")
+        .text_size(px(13.))
+        .text_color(rgb(0xdcdcaa))
+        .children(rows)
+}
+
+impl Render for HostDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let columns = ((window.viewport_size().width - px(88.)) / px(8.5)).clamp(6., 54.) as usize;
+        let mut body = div().flex().flex_col().gap_2();
+        let mut actions = div().flex().justify_end().gap_2().flex_wrap();
+        if !matches!(self.state, State::Input) {
+            body = body.child(code(&self.address, columns));
+        }
+        let title = match &self.state {
+            State::Input => {
+                body = body
+                    .child("输入主机名或 IP，可选端口，默认 22。")
+                    .child(self.field(cx))
+                    .when(self.invalid, |b| {
+                        b.child(
+                            div()
+                                .text_color(rgb(0xf48771))
+                                .child("请检查地址与端口，例如 [::1]:2222。"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_color(rgb(0xababab))
+                            .child("仅核验服务器身份，不登录。"),
+                    );
+                actions = actions
+                    .child(
+                        button("取消", false)
+                            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                    )
+                    .child(
+                        button("核验", true).on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                    );
+                "核验 SSH 主机"
+            }
+            State::Checking => {
+                actions = actions.child(
+                    button("取消", false).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                );
+                "正在核验 SSH 主机…"
+            }
+            State::Confirm(prompt) => {
+                body = body
+                    .child(format!("{}  ·  主机公钥指纹", prompt.algorithm))
+                    .child(code(&prompt.fingerprint, columns))
+                    .child("请通过可信渠道核对完整指纹。只有一致时才信任并保存。")
+                    .child(
+                        div()
+                            .text_color(rgb(0xababab))
+                            .child("Esc 取消　Ctrl+Enter 信任并保存"),
+                    );
+                actions = actions
+                    .child(button("信任并保存", true).on_click(cx.listener(
+                        |this, event: &gpui::ClickEvent, _, cx| {
+                            // A double click on the previous screen must never grant trust.
+                            if event.click_count() == 1 {
+                                this.decide(true, cx);
+                            }
+                        },
+                    )))
+                    .child(
+                        button("拒绝", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
+                    );
+                "首次连接此 SSH 主机"
+            }
+            State::Done(status) => {
+                let message = match status {
+                    Ok(Verified::Saved) => "已保存主机公钥。下次连接时会自动核对。",
+                    Ok(Verified::Matched) => "主机公钥与已保存的记录一致。",
+                    Err(Failure::Rejected) => "已拒绝本次连接，未保存公钥。",
+                    Err(Failure::Storage) => {
+                        "无法读取或安全保存主机记录，已阻止连接。请检查本地数据目录。"
+                    }
+                    Err(Failure::Timeout) => "等待核验超时，已断开连接。",
+                    Err(Failure::Certificate) => "暂不支持 SSH 主机证书，已阻止连接。",
+                    Err(Failure::Connection) => "无法完成 SSH 握手。请检查目标地址、端口和网络。",
+                    Err(Failure::Changed { saved, received }) => {
+                        body = body
+                            .child("已保存的指纹")
+                            .child(code(saved, columns))
+                            .child("本次收到的指纹")
+                            .child(code(received, columns));
+                        "主机公钥已变化，已阻止连接。请联系管理员核对，原记录未更改。"
+                    }
+                };
+                body = body.child(message);
+                actions = actions
+                    .child(
+                        button("返回", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.state = State::Input;
+                            this.selection = 0..this.address.len();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        button("关闭", true)
+                            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                    );
+                match status {
+                    Ok(_) => "SSH 主机核验通过",
+                    Err(Failure::Changed { .. }) => "警告 · 主机密钥已变化",
+                    Err(Failure::Rejected) => "已取消核验",
+                    Err(_) => "SSH 主机核验失败",
+                }
+            }
+        };
+        let danger = matches!(self.state, State::Done(Err(Failure::Changed { .. })));
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000077))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_3()
+            .child(
+                div()
+                    .id("ssh-dialog")
+                    .w_full()
+                    .max_w(px(550.))
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .bg(rgb(0x252526))
+                    .rounded_lg()
+                    .shadow_lg()
+                    .border_1()
+                    .border_color(rgb(0x454545))
+                    .text_color(rgb(0xd4d4d4))
+                    .text_size(px(14.))
+                    .child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(16.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if danger { 0xf48771 } else { 0xf0f0f0 }))
+                                    .child(title),
+                            )
+                            .child(body)
+                            .child(actions),
+                    ),
+            )
+    }
+}

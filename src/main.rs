@@ -1,8 +1,10 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod host_dialog;
 mod input;
 mod pty;
 mod screen;
+mod ssh;
 
 #[cfg(all(test, windows))]
 mod windows_test;
@@ -33,6 +35,7 @@ const SHELL: &str = if cfg!(windows) {
 
 struct Tem {
     focus: FocusHandle,
+    host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     session: Option<Session>,
     status: String,
     screen: Screen,
@@ -83,6 +86,7 @@ impl Tem {
 
         Self {
             focus,
+            host_dialog: None,
             session,
             status,
             grid,
@@ -139,6 +143,9 @@ impl Tem {
     }
 
     fn send(&mut self, bytes: &[u8]) {
+        if self.host_dialog.is_some() {
+            return;
+        }
         if let Some(session) = &self.session {
             self.screen.term.selection = None;
             self.screen.term.scroll_display(Scroll::Bottom);
@@ -208,6 +215,7 @@ impl Render for Tem {
         );
 
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -255,8 +263,29 @@ impl Render for Tem {
                             )
                             .child(self.status.clone()),
                     )
-                    .child(format!("{} × {}     UTF-8", grid.cols, grid.rows)),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("ssh-host")
+                                    .cursor_pointer()
+                                    .px_2()
+                                    .text_color(rgb(0x75beff))
+                                    .hover(|style| style.bg(rgb(0x363636)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_host_dialog(window, cx)
+                                    }))
+                                    .child("SSH"),
+                            )
+                            .child(format!("{} × {}", grid.cols, grid.rows))
+                            .when(grid.cols >= 42, |bar| bar.child("UTF-8")),
+                    ),
             )
+            .children(self.host_dialog.clone())
     }
 }
 

@@ -4,7 +4,7 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 
 The preview starts a local terminal with Windows PowerShell on Windows and the
 default shell on macOS and Linux. Windows is the first release target. CI builds
-all three platforms. SSH and SFTP are currently exercised only by isolated tests.
+all three platforms. The preview can also verify an SSH server's identity.
 
 ## Build and run
 
@@ -32,11 +32,31 @@ Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
 shell exits, the last screen stays visible until you close the window.
 
+## Verify an SSH host
+
+Choose **SSH** in the status bar or press `Ctrl+Shift+H`. Enter a hostname or
+IP address, optionally followed by a port, for example `example.org:2222` or
+`[::1]:2222`. The default port is 22. Press Enter to start the handshake.
+
+On first use, compare the full SHA-256 fingerprint with one obtained from
+the server administrator through a trusted channel. Choose **信任并保存**
+(`Ctrl+Enter`) only if the fingerprints match. Choose **拒绝** or press
+`Esc` to leave the host untrusted.
+
+TEM stores one public key per host and port under `TEM/host-keys` in your
+local application data directory. It leaves OpenSSH's `known_hosts` untouched.
+A changed key blocks the connection. TEM shows both fingerprints and keeps
+the original record. Contact the administrator before trying again.
+
+The check disconnects before authentication. SSH login and SFTP transfers
+are still under development.
+
 ## Tests
 
-Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. The SSH
-fixture uses an in-memory connection, a temporary host key and an echo-only
-shell. It needs no credentials or network listener.
+Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. Host
+verification tests use a loopback listener, ephemeral keys and a temporary
+store. The SSH/SFTP concurrency test runs in memory with an echo-only shell.
+Neither test setup requires credentials or an external server.
 On a Windows desktop, also run the PowerShell and GPUI checks with
 `cargo test --locked --bin tem -- --ignored --test-threads=1`.
 

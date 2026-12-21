@@ -47,6 +47,7 @@ fn desktop_round_trip() {
             let open = cx.open_window(options, |window, cx| cx.new(|cx| Tem::new(window, cx)));
             cx.spawn(async move |cx| {
                 let handle = open.await.unwrap();
+                host_dialog::desktop_test::exercise(handle, cx).await;
                 let start = Instant::now();
                 let mut step = 0;
                 let mut width = 0;
@@ -59,6 +60,7 @@ fn desktop_round_trip() {
                         let text = visible(view);
                         match step {
                             0 if text.contains("PS ") && view.bounds.size.width > px(0.) => {
+                                assert!(!text.contains("example.test"));
                                 println!("Prompt after {:?}", start.elapsed());
                                 view.replace_text_in_range(None, "Write-Output ('TEM:'+'", window, cx);
                                 view.replace_and_mark_text_in_range(None, "zhongwen", None, window, cx);
