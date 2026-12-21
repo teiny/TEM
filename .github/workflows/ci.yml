@@ -37,4 +37,5 @@ jobs:
 
       - name: Test Windows PowerShell with ConPTY
         if: runner.os == 'Windows'
-        run: cargo test --locked --bin tem powershell_round_trip -- --ignored
+        run: |
+          cargo test --locked --bin tem -- --ignored --skip desktop_round_trip --test-threads=1

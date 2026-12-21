@@ -178,14 +178,16 @@ impl Tem {
 impl Render for Tem {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let grid = Self::grid_size(window);
-        if grid != self.grid {
+        if self.screen.resize(grid) {
             self.grid = grid;
-            self.screen.term.resize(grid);
             if let Some(session) = &self.session {
                 session.resize(grid.cols, grid.rows);
             }
             window.invalidate_character_coordinates();
+        } else if grid != self.grid {
+            window.request_animation_frame();
         }
+        let grid = self.grid;
         let focus = self.focus.clone();
         let view = cx.entity();
         let terminal = canvas(

@@ -1,4 +1,8 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use alacritty_terminal::{
     Term,
@@ -62,6 +66,7 @@ pub(crate) struct Screen {
     pub term: Term<Replies>,
     parser: Processor,
     replies: Replies,
+    pending: Option<(GridSize, Instant)>,
 }
 
 impl Screen {
@@ -71,6 +76,88 @@ impl Screen {
             term: Term::new(Default::default(), &grid, replies.clone()),
             parser: Processor::new(),
             replies,
+            pending: None,
+        }
+    }
+
+    // ConPTY repaints entire rows asynchronously, padded to the old width.
+    // Keep the parser and PTY at the same width until the drag settles.
+    pub fn resize(&mut self, grid: GridSize) -> bool {
+        if self.term.columns() == grid.columns() && self.term.screen_lines() == grid.screen_lines()
+        {
+            self.pending = None;
+            return false;
+        }
+        if cfg!(windows) {
+            let (target, since) = self.pending.get_or_insert_with(|| (grid, Instant::now()));
+            if *target != grid {
+                *target = grid;
+                *since = Instant::now();
+            }
+            if since.elapsed() < Duration::from_millis(85) {
+                return false;
+            }
+            self.pending = None;
+        }
+        self.apply_size(grid);
+        true
+    }
+
+    fn apply_size(&mut self, grid: GridSize) {
+        let old_cols = self.term.columns();
+        if !cfg!(windows) || grid.columns() >= old_cols {
+            self.term.resize(grid);
+            return;
+        }
+
+        // ConPTY anchors a short screen at the top and repaints it after resize.
+        // Account for height changes first, independently of line wrapping.
+        if grid.screen_lines() != self.term.screen_lines() {
+            self.term.resize(GridSize {
+                cols: old_cols as u16,
+                ..grid
+            });
+        }
+        let history = self.term.history_size();
+        let lines = grid.screen_lines();
+        let viewport = self.term.grid();
+        let limit = if history == 0 {
+            lines
+        } else if !viewport[Line(lines as i32 - 1)].is_clear()
+            || viewport[Line(-1)][Column(old_cols - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
+        {
+            0
+        } else {
+            // A long *historical* line can also grow when rewrapped. Only
+            // count new wraps from the visible page, never pull older text.
+            let mut page = alacritty_terminal::grid::Grid::new(lines, old_cols, lines);
+            page.cursor = viewport.cursor.clone();
+            for row in 0..lines as i32 {
+                page[Line(row)].clone_from(&viewport[Line(row)]);
+            }
+            page.resize(true, lines, grid.columns());
+            page.history_size()
+        };
+        self.term.resize(grid);
+        let added = self.term.history_size().saturating_sub(history).min(limit);
+        if added == 0 {
+            return;
+        }
+
+        // Pull wrapped lines back out of scrollback only when they fit below
+        // the cursor and no visible content would be lost.
+        let first_free = self.term.grid().cursor.point.line.0 as usize + 1;
+        let spare = (first_free..lines)
+            .rev()
+            .take(added)
+            .take_while(|&row| self.term.grid()[Line(row as i32)].is_clear())
+            .count();
+        if spare > 0 {
+            let viewport = self.term.grid_mut();
+            viewport.resize(false, lines - spare, grid.columns());
+            viewport.resize(false, lines, grid.columns());
         }
     }
 
@@ -279,6 +366,21 @@ mod tests {
         assert_eq!(screen.finish_sync(), b"\x1b[1;6R");
         assert!(screen.sync_deadline().is_none());
         assert_eq!(screen.feed(b"!\x1b[6n"), b"\x1b[1;7R");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resize_does_not_restore_old_scrollback_into_the_repaint() {
+        let mut screen = Screen::new(GridSize { cols: 16, rows: 5 });
+        screen.feed(b"1234567890ABC\r\nA\r\nB\r\nC\r\nD\r\nE\x1b[H\x1b[JPS>");
+        assert_eq!(screen.term.history_size(), 1);
+        screen.apply_size(GridSize { cols: 6, rows: 5 });
+        assert_eq!(screen.term.history_size(), 3);
+        assert_eq!(screen.term.grid()[Line(0)][Column(0)].c, 'P');
+        screen.feed(b"\x1b[H\x1b[JPS>");
+        screen.apply_size(GridSize { cols: 16, rows: 5 });
+        assert_eq!(screen.term.history_size(), 1);
+        assert_eq!(screen.term.grid()[Line(-1)][Column(12)].c, 'C');
     }
 
     #[test]

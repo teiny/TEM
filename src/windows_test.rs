@@ -76,7 +76,7 @@ fn desktop_round_trip() {
                             }
                             2 if text.contains("TEM:中文粘贴") => {
                                 println!("IME and paste round trip OK");
-                                window.resize(size(px(800.), px(480.)));
+                                window.resize(size(px(300.), px(560.)));
                                 step = 3;
                             }
                             3 if view.grid.cols != width => {
@@ -126,4 +126,87 @@ fn desktop_round_trip() {
             }).detach();
         });
     rx.try_recv().expect("desktop round trip failed");
+}
+
+#[test]
+#[ignore = "requires Windows PowerShell and ConPTY"]
+fn interactive_resize_preserves_prompt() {
+    use alacritty_terminal::grid::Dimensions;
+    use alacritty_terminal::term::cell::Flags;
+
+    let mut grid = GridSize {
+        cols: 100,
+        rows: 24,
+    };
+    let (session, events) = Session::spawn(grid.cols, grid.rows).unwrap();
+    let mut screen = Screen::new(grid);
+    let snapshot = |s: &Screen| {
+        s.term
+            .grid()
+            .display_iter()
+            .filter(|cell| !cell.c.is_whitespace() && !cell.flags.contains(Flags::WIDE_CHAR_SPACER))
+            .map(|cell| cell.c)
+            .collect::<String>()
+    };
+    let pump = |s: &mut Screen| {
+        while let Ok(output) = events.try_recv() {
+            let Output::Data(bytes) = output else {
+                panic!("PowerShell exited early")
+            };
+            session.write(&s.feed(&bytes));
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    };
+    let wait_for = |s: &mut Screen, suffix: &str| {
+        let start = Instant::now();
+        while !snapshot(s).ends_with(suffix) {
+            assert!(
+                start.elapsed() < Duration::from_secs(12),
+                "prompt timed out"
+            );
+            pump(s);
+        }
+    };
+    wait_for(&mut screen, ">");
+    session.write(b"function prompt { 'PS C:\\Demo\\terminal> ' }; Clear-Host\r");
+    wait_for(&mut screen, "PSC:\\Demo\\terminal>");
+    session.write("echo 中文测试\r".as_bytes());
+    wait_for(&mut screen, "中文测试中文测试PSC:\\Demo\\terminal>");
+    session.write("echo 中文".as_bytes());
+    wait_for(&mut screen, "PSC:\\Demo\\terminal>echo中文");
+    let history = screen.term.history_size();
+    let before = snapshot(&screen);
+
+    // Model dragging across the edge of a double-width glyph and pausing
+    // at several widths. Repainting must not add fragments to scrollback.
+    for cols in (18..=65)
+        .rev()
+        .chain(19..=55)
+        .chain((30..=54).rev())
+        .chain([100])
+    {
+        grid.cols = cols;
+        let pause = matches!(cols, 18 | 30 | 35 | 55 | 100);
+        let start = Instant::now();
+        loop {
+            if screen.resize(grid) {
+                session.resize(grid.cols, grid.rows);
+            }
+            pump(&mut screen);
+            if !pause || start.elapsed() >= Duration::from_millis(250) {
+                break;
+            }
+        }
+        if pause {
+            assert_eq!(screen.term.columns(), cols as usize);
+            assert_eq!(snapshot(&screen), before, "screen at {cols} columns");
+            assert_eq!(
+                screen.term.history_size(),
+                history,
+                "scrollback at {cols} columns"
+            );
+        }
+    }
+    session.write("正常\r".as_bytes());
+    wait_for(&mut screen, "echo中文正常中文正常PSC:\\Demo\\terminal>");
 }
