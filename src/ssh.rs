@@ -1,4 +1,7 @@
 //! Host identity is checked before any user authentication.
+mod auth;
+#[cfg(test)]
+pub(crate) mod auth_tests;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -13,7 +16,8 @@ use russh::{
 };
 use tokio::{net::TcpStream, sync::oneshot, time::timeout};
 
-use store::HostStore;
+pub(crate) use auth::{Credentials, Login, LoginAttempt};
+pub(crate) use store::HostStore;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {
@@ -96,6 +100,10 @@ pub(crate) enum Failure {
     Changed { saved: String, received: String },
     Certificate,
     Storage,
+    Untrusted,
+    Authentication,
+    KeyFile,
+    PrivateKey,
     Connection,
     Timeout,
 }
@@ -112,7 +120,7 @@ fn fingerprint(key: &PublicKey) -> String {
 
 struct HostCheck {
     trusted: Option<PublicKey>,
-    prompts: Sender<Prompt>,
+    prompts: Option<Sender<Prompt>>,
     accepted: Option<oneshot::Sender<PublicKey>>,
 }
 
@@ -137,6 +145,8 @@ impl client::Handler for HostCheck {
         } else {
             let (decision, answer) = oneshot::channel();
             self.prompts
+                .as_ref()
+                .ok_or(Failure::Untrusted)?
                 .send(Prompt {
                     algorithm: key.algorithm().to_string(),
                     fingerprint: fingerprint(key),
@@ -161,8 +171,26 @@ async fn verify(
     store: HostStore,
     prompts: Sender<Prompt>,
 ) -> Result<Verified, Failure> {
-    let trusted = store.load(&endpoint).map_err(|_| Failure::Storage)?;
+    let (connection, status) = connect(&endpoint, &store, Some(prompts)).await?;
+    let _ = connection
+        .disconnect(Disconnect::ByApplication, "", "")
+        .await;
+    Ok(status)
+}
+
+// Only an identity probe can present a first-use prompt. Login and retries
+// require a saved key and check it on the very connection used to authenticate.
+async fn connect(
+    endpoint: &Endpoint,
+    store: &HostStore,
+    prompts: Option<Sender<Prompt>>,
+) -> Result<(client::Handle<HostCheck>, Verified), Failure> {
+    let trusted = store.load(endpoint).map_err(|_| Failure::Storage)?;
     let known = trusted.is_some();
+    let probe = prompts.is_some();
+    if !known && !probe {
+        return Err(Failure::Untrusted);
+    }
     let (accepted, mut key) = oneshot::channel();
     let check = HostCheck {
         trusted,
@@ -177,26 +205,39 @@ async fn verify(
     .map_err(|_| Failure::Timeout)?
     .map_err(|_| Failure::Connection)?;
     let config = client::Config {
-        inactivity_timeout: Some(Duration::from_secs(15)),
+        inactivity_timeout: probe.then(|| Duration::from_secs(15)),
         ..Default::default()
     };
     let connection = timeout(
-        Duration::from_secs(120),
+        Duration::from_secs(if probe { 120 } else { 15 }),
         client::connect_stream(Arc::new(config), socket, check),
     )
     .await
     .map_err(|_| Failure::Timeout)??;
     let key = key.try_recv().map_err(|_| Failure::Connection)?;
-    // No login is attempted by the identity check. Persist only a completed exchange.
-    let _ = connection
-        .disconnect(Disconnect::ByApplication, "", "")
-        .await;
-    if known {
-        Ok(Verified::Matched)
+    let status = if known {
+        Verified::Matched
     } else {
-        store.save(&endpoint, &key).map_err(|_| Failure::Storage)?;
-        Ok(Verified::Saved)
-    }
+        store.save(endpoint, &key).map_err(|_| Failure::Storage)?;
+        Verified::Saved
+    };
+    Ok((connection, status))
+}
+
+fn spawn_worker(future: impl Future<Output = ()> + Send + 'static) -> Result<(), Failure> {
+    std::thread::Builder::new()
+        .name("tem-ssh".into())
+        .spawn(move || {
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                runtime.block_on(future);
+                runtime.shutdown_timeout(Duration::from_millis(250));
+            }
+        })
+        .map_err(|_| Failure::Connection)?;
+    Ok(())
 }
 
 pub(crate) struct Probe {
@@ -205,37 +246,16 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
-    pub fn start(endpoint: Endpoint) -> Result<Self, Failure> {
-        let dir = dirs::data_local_dir()
-            .ok_or(Failure::Storage)?
-            .join("TEM")
-            .join("host-keys");
-        Self::with_store(endpoint, HostStore::new(dir))
-    }
-
-    fn with_store(endpoint: Endpoint, store: HostStore) -> Result<Self, Failure> {
+    pub fn with_store(endpoint: Endpoint, store: HostStore) -> Result<Self, Failure> {
         let (prompts, questions) = bounded(1);
         let (tx, result) = bounded(1);
-        std::thread::Builder::new()
-            .name("tem-host-key".into())
-            .spawn(move || {
-                let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                else {
-                    let _ = tx.try_send(Err(Failure::Connection));
-                    return;
-                };
-                runtime.block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = tx.closed() => (),
-                        status = verify(endpoint,store,prompts) => { let _ = tx.try_send(status); }
-                    }
-                });
-                runtime.shutdown_timeout(Duration::from_millis(250));
-            })
-            .map_err(|_| Failure::Connection)?;
+        spawn_worker(async move {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => (),
+                status = verify(endpoint, store, prompts) => { let _ = tx.try_send(status); }
+            }
+        })?;
         Ok(Self {
             prompts: questions,
             result,

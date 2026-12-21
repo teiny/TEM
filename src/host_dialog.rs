@@ -2,6 +2,8 @@ use std::ops::Range;
 
 #[cfg(all(test, windows))]
 pub(super) mod desktop_test;
+mod login;
+use login::LoginForm;
 
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
@@ -10,7 +12,7 @@ use gpui::{
 
 use crate::{
     Tem,
-    ssh::{Endpoint, Failure, Probe, Prompt, Verified},
+    ssh::{Endpoint, Failure, HostStore, Probe, Prompt, Verified},
 };
 
 enum State {
@@ -18,6 +20,10 @@ enum State {
     Checking,
     Confirm(Prompt),
     Done(Result<Verified, Failure>),
+    Login,
+    Authenticating,
+    Connected,
+    Disconnected,
 }
 
 pub(crate) struct HostDialog {
@@ -27,6 +33,8 @@ pub(crate) struct HostDialog {
     selection: Range<usize>,
     invalid: bool,
     state: State,
+    store: Option<HostStore>,
+    login: LoginForm,
     task: Option<Task<()>>,
 }
 
@@ -46,6 +54,8 @@ impl Tem {
                 selection: 0..0,
                 invalid: false,
                 state: State::Input,
+                store: HostStore::local(),
+                login: LoginForm::default(),
                 task: None,
             }
         }));
@@ -57,6 +67,7 @@ impl HostDialog {
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping both the pending decision and task closes the worker channels.
         self.state = State::Input;
+        self.login = LoginForm::default();
         self.task.take();
         let _ = self.parent.update(cx, |tem, cx| {
             tem.host_dialog = None;
@@ -76,7 +87,12 @@ impl HostDialog {
         };
         self.address = endpoint.to_string();
         self.selection = self.address.len()..self.address.len();
-        match Probe::start(endpoint) {
+        match self
+            .store
+            .clone()
+            .ok_or(Failure::Storage)
+            .and_then(|store| Probe::with_store(endpoint, store))
+        {
             Ok(probe) => {
                 self.state = State::Checking;
                 self.task = Some(cx.spawn(async move |view, cx| {
@@ -144,6 +160,12 @@ impl HostDialog {
         let modifiers = event.keystroke.modifiers;
         if key == "escape" {
             self.close(window, cx);
+        } else if matches!(self.state, State::Login) {
+            if !self.login_key(event, window, cx) {
+                return;
+            }
+        } else if matches!(self.state, State::Done(Ok(_))) && key == "enter" && !event.is_held {
+            self.open_login(cx);
         } else if matches!(self.state, State::Confirm(_))
             && key == "enter"
             && modifiers.control
@@ -243,9 +265,13 @@ impl EntityInputHandler for HostDialog {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let text = self.address.get(r.clone())?;
+        let text = match self.state {
+            State::Input => self.address.get(r.clone())?.to_owned(),
+            State::Login => self.login.text_for_range(r.clone())?,
+            _ => return None,
+        };
         *actual = Some(r);
-        Some(text.to_owned())
+        Some(text)
     }
     fn selected_text_range(
         &mut self,
@@ -254,7 +280,11 @@ impl EntityInputHandler for HostDialog {
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
-            range: self.selection.clone(),
+            range: match self.state {
+                State::Input => self.selection.clone(),
+                State::Login => self.login.selection(),
+                _ => return None,
+            },
             reversed: false,
         })
     }
@@ -266,10 +296,16 @@ impl EntityInputHandler for HostDialog {
         &mut self,
         range: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.edit(range.unwrap_or_else(|| self.selection.clone()), text, cx);
+        if matches!(self.state, State::Login) {
+            self.login.edit(range, text);
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+        } else {
+            self.edit(range.unwrap_or_else(|| self.selection.clone()), text, cx);
+        }
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -350,7 +386,7 @@ impl Render for HostDialog {
                     .child(
                         div()
                             .text_color(rgb(0xababab))
-                            .child("仅核验服务器身份，不登录。"),
+                            .child("先核验主机身份，核验通过后可继续登录。"),
                     );
                 actions = actions
                     .child(
@@ -393,6 +429,40 @@ impl Render for HostDialog {
                     );
                 "首次连接此 SSH 主机"
             }
+            State::Login => {
+                body = body.child(self.login_fields(cx));
+                actions = actions
+                    .child(
+                        button("取消", false)
+                            .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                    )
+                    .child(
+                        button("登录", true)
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_login(cx))),
+                    );
+                "SSH 登录"
+            }
+            State::Authenticating => {
+                actions = actions.child(
+                    button("取消", false).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                );
+                "正在核对主机并登录…"
+            }
+            State::Connected => {
+                body = body.child("身份认证已通过。连接保持到断开为止，暂未开启远程终端。");
+                actions = actions.child(
+                    button("断开连接", true)
+                        .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                );
+                "SSH 登录成功"
+            }
+            State::Disconnected => {
+                body = body.child("SSH 连接已结束。");
+                actions = actions.child(
+                    button("关闭", true).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                );
+                "已断开连接"
+            }
             State::Done(status) => {
                 let message = match status {
                     Ok(Verified::Saved) => "已保存主机公钥。下次连接时会自动核对。",
@@ -404,6 +474,10 @@ impl Render for HostDialog {
                     Err(Failure::Timeout) => "等待核验超时，已断开连接。",
                     Err(Failure::Certificate) => "暂不支持 SSH 主机证书，已阻止连接。",
                     Err(Failure::Connection) => "无法完成 SSH 握手。请检查目标地址、端口和网络。",
+                    Err(Failure::Untrusted) => "主机记录已丢失。请返回并重新核验主机身份。",
+                    Err(Failure::Authentication | Failure::KeyFile | Failure::PrivateKey) => {
+                        "登录失败。请重新核验后重试。"
+                    }
                     Err(Failure::Changed { saved, received }) => {
                         body = body
                             .child("已保存的指纹")
@@ -423,9 +497,15 @@ impl Render for HostDialog {
                         })),
                     )
                     .child(
-                        button("关闭", true)
+                        button("关闭", status.is_err())
                             .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                    );
+                    )
+                    .when(status.is_ok(), |line| {
+                        line.child(
+                            button("继续登录", true)
+                                .on_click(cx.listener(|this, _, _, cx| this.open_login(cx))),
+                        )
+                    });
                 match status {
                     Ok(_) => "SSH 主机核验通过",
                     Err(Failure::Changed { .. }) => "警告 · 主机密钥已变化",

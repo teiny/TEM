@@ -18,6 +18,12 @@ pub(crate) struct HostStore {
 }
 
 impl HostStore {
+    pub(crate) fn local() -> Option<Self> {
+        Some(Self::new(
+            dirs::data_local_dir()?.join("TEM").join("host-keys"),
+        ))
+    }
+
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self { dir }
     }

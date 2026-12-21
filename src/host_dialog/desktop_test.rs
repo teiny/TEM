@@ -1,9 +1,8 @@
-//! Exercise the live window with a synthetic prompt. Transport tests use a
-//! separate loopback server so this test never writes to the user's store.
+//! Exercise the live window against an isolated server and trust directory.
 use super::*;
+use crate::ssh::auth_tests::desktop_server;
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke, WindowHandle};
 use std::time::Duration;
-use tokio::sync::oneshot;
 
 pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let press = |cx: &mut AsyncApp, key: &'static str| {
@@ -28,7 +27,28 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     for c in "example.test".split("").filter(|c| !c.is_empty()) {
         press(cx, c);
     }
-    let (decision, mut answer) = oneshot::channel();
+    let dir = tempfile::tempdir().unwrap();
+    let (address, username, password, finished) = desktop_server();
+    let replace = |cx: &mut AsyncApp, text: &str| {
+        AnyWindowHandle::from(handle)
+            .update(cx, |_, window, cx| {
+                dialog.update(cx, |view, cx| {
+                    view.replace_text_in_range(None, text, window, cx)
+                });
+            })
+            .unwrap();
+    };
+    let wait_for = async |cx: &mut AsyncApp, ready: fn(&State) -> bool| {
+        for _ in 0..60 {
+            frame().await;
+            if dialog.update(cx, |view, _| ready(&view.state)) {
+                // Let the newly focused element register its input handler.
+                frame().await;
+                return;
+            }
+        }
+        panic!("SSH dialog did not reach the expected state");
+    };
     dialog.update(cx, |dialog, cx| {
         assert_eq!(dialog.address, "example.test");
         dialog.edit(0..0, "user@", cx);
@@ -37,18 +57,49 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         let end = dialog.address.len();
         dialog.edit(end..end, ":2222", cx);
         assert!(!dialog.invalid);
-        dialog.state = State::Confirm(Prompt {
-            algorithm: "ssh-ed25519".into(),
-            fingerprint: format!("SHA256:{}", "A".repeat(43)),
-            decision,
-        });
-        cx.notify();
+        dialog.store = Some(HostStore::new(dir.path().to_owned()));
+        dialog.edit(0..dialog.address.len(), &address, cx);
     });
-    frame().await;
     press(cx, "enter");
-    assert_eq!(answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+    wait_for(cx, |state| matches!(state, State::Confirm(_))).await;
+    press(cx, "enter");
+    dialog.update(cx, |view, _| {
+        assert!(matches!(view.state, State::Confirm(_)))
+    });
     press(cx, "ctrl-enter");
-    assert_eq!(answer.try_recv(), Ok(true));
+    wait_for(cx, |state| {
+        matches!(state, State::Done(Ok(Verified::Saved)))
+    })
+    .await;
+    press(cx, "enter");
+    wait_for(cx, |state| matches!(state, State::Login)).await;
+    replace(cx, username);
+    press(cx, "tab");
+    frame().await;
+    press(cx, "x");
+    dialog.update(cx, |view, _| {
+        assert!(view.login.text_for_range(0..1).as_deref() == Some("•"))
+    });
+    press(cx, "enter");
+    wait_for(cx, |state| matches!(state, State::Login)).await;
+    dialog.update(cx, |view, _| {
+        assert!(view.login.text_for_range(0..1).is_none())
+    });
+    replace(cx, &password);
+    press(cx, "enter");
+    wait_for(cx, |state| matches!(state, State::Connected)).await;
+    press(cx, "escape");
+    finished
+        .recv()
+        .await
+        .expect("SSH connection was not released");
+    dir.close().unwrap();
+    println!("SSH host check, masked input, rejection, retry and disconnect OK");
+    press(cx, "ctrl-shift-h");
+    frame().await;
+    let dialog = handle
+        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
+        .unwrap();
     dialog.update(cx, |dialog, cx| {
         dialog.state = State::Done(Err(Failure::Changed {
             saved: format!("SHA256:{}", "A".repeat(43)),

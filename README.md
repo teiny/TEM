@@ -4,7 +4,8 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 
 The preview starts a local terminal with Windows PowerShell on Windows and the
 default shell on macOS and Linux. Windows is the first release target. CI builds
-all three platforms. The preview can also verify an SSH server's identity.
+all three platforms. The preview supports SSH host verification and login
+with a password or a local private key.
 
 ## Build and run
 
@@ -48,14 +49,31 @@ local application data directory. It leaves OpenSSH's `known_hosts` untouched.
 A changed key blocks the connection. TEM shows both fingerprints and keeps
 the original record. Contact the administrator before trying again.
 
-The check disconnects before authentication. SSH login and SFTP transfers
-are still under development.
+## Log in over SSH
+
+After verifying the host, choose **继续登录** or press Enter. Enter your
+username, then choose a method.
+
+- **密码** — Enter your SSH account password.
+- **私钥** — Choose **选择私钥** to select a local private key file (up to
+  1 MiB). Enter its passphrase, or leave the field empty for an unencrypted key.
+
+Use Tab to switch between the username and secret fields. Click **登录** or
+press Enter in the secret field. TEM checks the saved host key again on every
+login connection before sending authentication requests. If authentication
+fails, check the username and method, re-enter the secret and try again.
+TEM does not save passwords, passphrases or copies of private keys.
+
+After login, the connection stays open until you choose **断开连接**, press
+Esc or the server disconnects. This preview does not yet open a remote shell
+or transfer files. Closing the dialog returns you to the local terminal.
 
 ## Tests
 
 Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. Host
-verification tests use a loopback listener, ephemeral keys and a temporary
-store. The SSH/SFTP concurrency test runs in memory with an echo-only shell.
+verification and authentication tests use a loopback listener, ephemeral
+keys, generated credentials and a temporary store. The SSH/SFTP concurrency
+test runs in memory with an echo-only shell.
 Neither test setup requires credentials or an external server.
 On a Windows desktop, also run the PowerShell and GPUI checks with
 `cargo test --locked --bin tem -- --ignored --test-threads=1`.

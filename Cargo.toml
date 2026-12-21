@@ -14,11 +14,12 @@ dirs = "6"
 gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 portable-pty = "0.9.0"
-russh = { version = "0.66.2", default-features = false, features = ["ring"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "key-encryption", "key-rsa", "key-ecdsa"] }
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 unicode-width = "0.2"
+zeroize = "1"
 
 [dev-dependencies]
 rand = "0.10"

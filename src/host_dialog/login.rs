@@ -1,0 +1,552 @@
+use super::*;
+use crate::ssh::{Credentials, Login, LoginAttempt};
+use gpui::{MouseButton, PathPromptOptions};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Field {
+    #[default]
+    Username,
+    Secret,
+}
+
+#[derive(Default)]
+pub(super) struct LoginForm {
+    username: String,
+    secret: Zeroizing<String>,
+    use_key: bool,
+    path: Option<PathBuf>,
+    active: Field,
+    // Byte offsets internally, UTF-16 only at the platform boundary.
+    selection: Range<usize>,
+    error: Option<&'static str>,
+    invalid_username: bool,
+    invalid_secret: bool,
+}
+
+fn byte_offset(text: &str, mut units: usize) -> Option<usize> {
+    for (i, ch) in text.char_indices() {
+        if units == 0 {
+            return Some(i);
+        }
+        units = units.checked_sub(ch.len_utf16())?;
+    }
+    (units == 0).then_some(text.len())
+}
+
+impl LoginForm {
+    fn value(&self, field: Field) -> &str {
+        match field {
+            Field::Username => &self.username,
+            Field::Secret => &self.secret,
+        }
+    }
+
+    fn focus(&mut self, field: Field) {
+        self.active = field;
+        let end = self.value(field).len();
+        self.selection = end..end;
+    }
+
+    fn set_method(&mut self, use_key: bool) {
+        if self.use_key != use_key {
+            self.use_key = use_key;
+            self.secret = Zeroizing::default();
+            self.invalid_secret = false;
+            if !self.invalid_username {
+                self.error = None;
+            }
+            self.focus(if self.username.is_empty() {
+                Field::Username
+            } else {
+                Field::Secret
+            });
+        }
+    }
+
+    pub(super) fn selection(&self) -> Range<usize> {
+        let value = self.value(self.active);
+        let offset = |i| value[..i].encode_utf16().count();
+        offset(self.selection.start)..offset(self.selection.end)
+    }
+
+    pub(super) fn text_for_range(&self, range: Range<usize>) -> Option<String> {
+        let value = self.value(self.active);
+        let start = byte_offset(value, range.start)?;
+        let end = byte_offset(value, range.end)?;
+        let part = value.get(start..end)?;
+        Some(match self.active {
+            Field::Username => part.to_owned(),
+            // Never expose a password to platform text services.
+            Field::Secret => "•".repeat(range.len()),
+        })
+    }
+
+    pub(super) fn edit(&mut self, range: Option<Range<usize>>, text: &str) {
+        let value = self.value(self.active);
+        let range = match range {
+            Some(r) => {
+                let (Some(start), Some(end)) =
+                    (byte_offset(value, r.start), byte_offset(value, r.end))
+                else {
+                    return;
+                };
+                if start > end {
+                    return;
+                }
+                start..end
+            }
+            None => self.selection.clone(),
+        };
+        if text.chars().any(char::is_control) {
+            match self.active {
+                Field::Username => self.invalid_username = true,
+                Field::Secret => {
+                    // An invalid replacement must never submit the previous secret.
+                    self.secret = Zeroizing::default();
+                    self.selection = 0..0;
+                    self.invalid_secret = true;
+                }
+            }
+            self.error = Some("请输入单行文本，不含换行或控制字符。");
+            return;
+        }
+        let caret = range.start + text.len();
+        match self.active {
+            Field::Username => self.username.replace_range(range, text),
+            Field::Secret => {
+                let mut next = Zeroizing::new(String::with_capacity(
+                    value.len() - range.len() + text.len(),
+                ));
+                next.push_str(&value[..range.start]);
+                next.push_str(text);
+                next.push_str(&value[range.end..]);
+                self.secret = next;
+            }
+        }
+        self.selection = caret..caret;
+        match self.active {
+            Field::Username => self.invalid_username = false,
+            Field::Secret => self.invalid_secret = false,
+        }
+        if !self.invalid_username && !self.invalid_secret {
+            self.error = None;
+        }
+    }
+
+    fn navigate(&mut self, key: &str) {
+        let value = self.value(self.active);
+        let mut range = self.selection.clone();
+        let prev = value[..range.start]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        let next = range.end + value[range.end..].chars().next().map_or(0, char::len_utf8);
+        let caret = match key {
+            "left" if range.is_empty() => prev,
+            "left" => range.start,
+            "right" if range.is_empty() => next,
+            "right" => range.end,
+            "home" => 0,
+            "end" => value.len(),
+            _ => {
+                if range.is_empty() {
+                    range = if key == "delete" {
+                        range.start..next
+                    } else {
+                        prev..range.end
+                    };
+                }
+                self.selection = range;
+                self.edit(None, "");
+                return;
+            }
+        };
+        self.selection = caret..caret;
+    }
+
+    fn take_login(&mut self) -> Result<Login, &'static str> {
+        if self.invalid_username || self.invalid_secret {
+            self.focus(if self.invalid_username {
+                Field::Username
+            } else {
+                Field::Secret
+            });
+            return Err("请修正被拒绝的输入后重试。");
+        }
+        if self.username.trim().is_empty() {
+            self.focus(Field::Username);
+            return Err("请输入用户名。");
+        }
+        self.focus(Field::Secret);
+        let credentials = if self.use_key {
+            Credentials::PrivateKey {
+                path: self.path.clone().ok_or("请选择本地私钥文件。")?,
+                passphrase: std::mem::take(&mut self.secret),
+            }
+        } else {
+            if self.secret.is_empty() {
+                return Err("请输入密码。");
+            }
+            Credentials::Password(std::mem::take(&mut self.secret))
+        };
+        self.selection = 0..0;
+        self.error = None;
+        Ok(Login {
+            username: self.username.trim().to_owned(),
+            credentials,
+        })
+    }
+}
+
+impl HostDialog {
+    pub(super) fn open_login(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::Done(Ok(_))) {
+            self.state = State::Login;
+            self.login = LoginForm::default();
+            cx.notify();
+        }
+    }
+
+    fn choose_key(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Login) || !self.login.use_key {
+            return;
+        }
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择 SSH 私钥".into()),
+        });
+        self.task = Some(cx.spawn(async move |view, cx| {
+            let paths = paths.await;
+            let _ = view.update(cx, |this, cx| {
+                if !matches!(this.state, State::Login) || !this.login.use_key {
+                    return;
+                }
+                match paths {
+                    Ok(Ok(Some(mut files))) => {
+                        this.login.path = files.pop();
+                        this.login.secret = Zeroizing::default();
+                        this.login.invalid_secret = false;
+                        this.login.focus(Field::Secret);
+                        this.login.error = None;
+                    }
+                    Ok(Ok(None)) => return,
+                    _ => this.login.error = Some("无法打开文件选择器。"),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn submit_login(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Login) {
+            return;
+        }
+        let Ok(endpoint) = Endpoint::parse(&self.address) else {
+            return;
+        };
+        let login = match self.login.take_login() {
+            Ok(login) => login,
+            Err(message) => {
+                self.login.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let attempt = match self
+            .store
+            .clone()
+            .ok_or(Failure::Storage)
+            .and_then(|store| LoginAttempt::with_store(endpoint, store, login))
+        {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                self.login_failed(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.state = State::Authenticating;
+        self.task = Some(cx.spawn(async move |view, cx| {
+            let status = attempt
+                .events
+                .recv()
+                .await
+                .unwrap_or(Err(Failure::Connection));
+            let connected = status.is_ok();
+            let updated = view.update(cx, |this, cx| {
+                match status {
+                    Ok(()) => this.state = State::Connected,
+                    Err(error) => this.login_failed(error),
+                }
+                cx.notify();
+            });
+            if connected && updated.is_ok() {
+                // Keeping the receiver alive owns the authenticated session.
+                let _ = attempt.events.recv().await;
+                let _ = view.update(cx, |this, cx| {
+                    this.state = State::Disconnected;
+                    cx.notify();
+                });
+            }
+        }));
+        cx.notify();
+    }
+
+    fn login_failed(&mut self, failure: Failure) {
+        // Never interpolate server messages, filenames or parser diagnostics.
+        let message = match failure {
+            Failure::Authentication => "认证未通过。请检查用户名和登录方式后重试。",
+            Failure::KeyFile => "无法读取私钥。请选择不超过 1 MiB 的本地文件。",
+            Failure::PrivateKey => "无法解锁私钥。请检查文件格式和私钥口令。",
+            Failure::Timeout => "登录超时。请检查网络后重试。",
+            Failure::Connection => "SSH 连接中断。请检查网络后重试。",
+            _ => {
+                self.login = LoginForm::default();
+                self.state = State::Done(Err(failure));
+                return;
+            }
+        };
+        self.login.error = Some(message);
+        self.state = State::Login;
+    }
+
+    pub(super) fn login_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        let shortcut = modifiers.control || modifiers.platform;
+        let key = event.keystroke.key.as_str();
+        match key {
+            "tab" => self.login.focus(match self.login.active {
+                Field::Username => Field::Secret,
+                Field::Secret => Field::Username,
+            }),
+            "enter" if !event.is_held => {
+                if self.login.active == Field::Username && !shortcut {
+                    self.login.focus(Field::Secret);
+                } else {
+                    self.submit_login(cx);
+                }
+            }
+            "a" if shortcut => self.login.selection = 0..self.login.value(self.login.active).len(),
+            "v" if shortcut => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    self.login.edit(None, &Zeroizing::new(text));
+                }
+            }
+            "c" | "x" if shortcut => {}
+            "left" | "right" | "home" | "end" | "delete" | "backspace" => self.login.navigate(key),
+            _ => return false,
+        }
+        window.notify_text_input_changed(&self.focus);
+        true
+    }
+
+    fn login_field(
+        &self,
+        field: Field,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active = self.login.active == field;
+        let value = self.login.value(field);
+        let selection = if active {
+            self.login.selection.clone()
+        } else {
+            value.len()..value.len()
+        };
+        let display = |part: &str| match field {
+            Field::Username => part.to_owned(),
+            Field::Secret => "•".repeat(part.chars().count()),
+        };
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .w_full()
+            .px_2()
+            .py_1()
+            .min_h(px(31.))
+            .bg(rgb(0x181818))
+            .border_1()
+            .border_color(rgb(if active { 0x3794ff } else { 0x454545 }))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.login.focus(field);
+                    window.notify_text_input_changed(&this.focus);
+                    cx.notify();
+                }),
+            )
+            .when(active, |line| {
+                let focus = self.focus.clone();
+                let view = cx.entity();
+                line.child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
+            .child(
+                div()
+                    .text_ellipsis_start()
+                    .child(display(&value[..selection.start])),
+            )
+            .when(active && selection.is_empty(), |line| {
+                line.child(div().flex_none().w(px(1.)).h(px(17.)).bg(rgb(0xf1f1f1)))
+            })
+            .when(!selection.is_empty(), |line| {
+                line.child(
+                    div()
+                        .bg(rgb(0x264f78))
+                        .child(display(&value[selection.clone()])),
+                )
+            })
+            .when(value.is_empty(), |line| {
+                line.child(div().text_color(rgb(0x969696)).child(placeholder))
+            })
+            .child(display(&value[selection.end..]))
+    }
+
+    pub(super) fn login_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let key = self.login.use_key;
+        let method = |label, use_key, cx: &mut Context<Self>| {
+            button(label, key == use_key).on_click(cx.listener(move |this, _, _, cx| {
+                this.login.set_method(use_key);
+                cx.notify();
+            }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(method("密码", false, cx))
+                    .child(method("私钥", true, cx)),
+            )
+            .child("用户名")
+            .child(self.login_field(Field::Username, "SSH 用户名", cx))
+            .when(key, |form| {
+                let file = self
+                    .login
+                    .path
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "未选择文件".into());
+                form.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            button("选择私钥", false)
+                                .flex_none()
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_key(cx))),
+                        )
+                        .child(div().text_ellipsis_start().child(file)),
+                )
+            })
+            .child(if key { "私钥口令" } else { "密码" })
+            .child(self.login_field(
+                Field::Secret,
+                if key {
+                    "未加密时留空"
+                } else {
+                    "输入密码"
+                },
+                cx,
+            ))
+            .when_some(self.login.error, |line, error| {
+                line.child(div().text_color(rgb(0xf48771)).child(error))
+            })
+            .child(
+                div()
+                    .text_color(rgb(0xababab))
+                    .child("密码和私钥口令仅用于本次登录，不会保存。"),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form() -> LoginForm {
+        let mut form = LoginForm::default();
+        form.edit(None, "测试用户");
+        form.focus(Field::Secret);
+        form
+    }
+
+    #[test]
+    fn platform_sees_only_masked_utf16_and_submit_clears_the_field() {
+        let mut form = form();
+        form.edit(None, " 中🙂 ");
+        assert_eq!(form.selection(), 5..5);
+        assert!(form.text_for_range(0..5).as_deref() == Some("•••••"));
+        assert!(form.text_for_range(2..3).is_none());
+        form.navigate("left");
+        form.navigate("backspace");
+        form.edit(Some(1..2), "文");
+        let request = form.take_login().unwrap();
+        assert!(matches!(request.credentials, Credentials::Password(p) if p.as_str() == " 文 "));
+        assert!(form.secret.is_empty());
+        assert_eq!(form.selection(), 0..0);
+        assert!(form.take_login().is_err());
+    }
+
+    #[test]
+    fn invalid_paste_cannot_submit_stale_credentials_in_either_mode() {
+        for key in [false, true] {
+            let mut form = form();
+            form.set_method(key);
+            form.path = Some("example".into());
+            form.edit(None, "x");
+            form.edit(Some(0..1), "y\n");
+            assert!(form.secret.is_empty());
+            form.focus(Field::Username);
+            form.edit(None, "z");
+            assert!(form.take_login().is_err());
+            form.edit(None, "z");
+            assert!(form.take_login().is_ok());
+        }
+    }
+
+    #[test]
+    fn changing_method_discards_secret_and_retry_preserves_only_nonsecret_fields() {
+        let mut form = form();
+        form.edit(None, "x");
+        form.set_method(true);
+        assert!(form.secret.is_empty());
+        assert!(form.take_login().is_err());
+        form.path = Some("example".into());
+        form.edit(None, "y");
+        let first = form.take_login().unwrap();
+        assert!(
+            matches!(first.credentials, Credentials::PrivateKey { passphrase, .. } if passphrase.as_str() == "y")
+        );
+        let retry = form.take_login().unwrap();
+        assert_eq!(retry.username, first.username);
+        assert!(
+            matches!(retry.credentials, Credentials::PrivateKey { path, passphrase } if path == std::path::Path::new("example") && passphrase.is_empty())
+        );
+    }
+}
