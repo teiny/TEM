@@ -144,6 +144,8 @@ async fn serve_vim(
                 Some(ChannelMsg::WindowChange { col_width, row_height, .. }) => {
                     assert_eq!((col_width, row_height), (107, 32));
                     pair.master.resize(size(col_width, row_height)).unwrap();
+                    let applied = pair.master.get_size().unwrap();
+                    assert_eq!((applied.cols, applied.rows), (RESIZED.cols, RESIZED.rows));
                 }
                 None | Some(ChannelMsg::Close | ChannelMsg::Eof) => panic!("SSH closed before Vim exited"),
                 _ => {}
@@ -166,11 +168,27 @@ async fn edit(shell: RemoteShell, events: Receiver<ShellEvent>) {
     let mut screen = Screen::new(INITIAL);
     assert!(matches!(events.recv().await, Ok(ShellEvent::Ready)));
     let mut stage = 0;
+    let mut redrawn = false;
     loop {
-        let event = timeout(Duration::from_secs(8), events.recv())
-            .await
-            .unwrap_or_else(|_| panic!("Vim stopped responding at stage {stage}"))
-            .unwrap();
+        // Git for Windows Vim can stay blocked reading input after ConPTY
+        // has resized. Exercise Vim's normal-mode redraw once if idle. Unix
+        // must repaint on the resize alone. Never set Vim's rows or columns.
+        let redraw = cfg!(windows) && stage == 2 && !redrawn;
+        let wait = if redraw {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(8)
+        };
+        let event = match timeout(wait, events.recv()).await {
+            Ok(event) => event.unwrap(),
+            Err(_) if redraw => {
+                println!("Requesting a Vim redraw after ConPTY resize");
+                redrawn = true;
+                shell.write(b"\x0c");
+                continue;
+            }
+            Err(_) => panic!("Vim stopped responding at stage {stage}"),
+        };
         let bytes = match event {
             ShellEvent::Data(data) => data,
             ShellEvent::Closed(ShellEnd::Exited(0)) => break,
@@ -196,10 +214,12 @@ async fn edit(shell: RemoteShell, events: Receiver<ShellEvent>) {
                         .contains(alacritty_terminal::term::TermMode::ALT_SCREEN)
                 );
                 println!("Vim reported 80x24");
-                shell.write(b"iSSH-VIM\x1b");
+                // Echoed insert text can arrive before Vim has consumed Esc.
+                // Wait for a computed marker that cannot match the command echo.
+                shell.write(b"iSSH-VIM\x1b:echo 'TEM-' . 'NORMAL'\r");
                 stage = 1;
             }
-            1 if page.contains("SSH-VIM") => {
+            1 if page.contains("SSH-VIM") && page.contains("TEM-NORMAL") => {
                 screen.term.resize(RESIZED);
                 shell.resize(RESIZED.cols, RESIZED.rows);
                 stage = 2;
