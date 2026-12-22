@@ -45,10 +45,14 @@ fn byte_offset(text: &str, mut units: usize) -> Option<usize> {
 
 impl LoginForm {
     pub(super) fn reconnect(target: &LoginTarget) -> Self {
+        Self::prefilled(target.username.clone(), target.key_path.clone())
+    }
+
+    pub(super) fn prefilled(username: String, path: Option<PathBuf>) -> Self {
         Self {
-            username: target.username.clone(),
-            use_key: target.key_path.is_some(),
-            path: target.key_path.clone(),
+            username,
+            use_key: path.is_some(),
+            path,
             active: Field::Secret,
             ..Default::default()
         }
@@ -222,7 +226,6 @@ impl HostDialog {
     pub(super) fn open_login(&mut self, cx: &mut Context<Self>) {
         if matches!(self.state, State::Done(Ok(_))) {
             self.state = State::Login;
-            self.login = LoginForm::default();
             cx.notify();
         }
     }

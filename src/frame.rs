@@ -136,7 +136,7 @@ impl Tem {
             Some(remote) if remote.ended() => "重新连接 SSH".to_owned(),
             Some(remote) => format!("{}@{}", remote.target.username, remote.target.address),
         };
-        let enabled = can_connect && self.host_dialog.is_none();
+        let enabled = can_connect && self.host_dialog.is_none() && self.bookmarks.is_none();
         let field = if enabled { div() } else { drag_region() };
         field
             .id("connection-title")
@@ -230,16 +230,22 @@ impl Tem {
                                 .size(px(25.))
                                 .mr_2()
                                 .rounded_sm()
-                                .when(self.host_dialog.is_none(), |d| {
-                                    d.cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0x353535)))
-                                        .tooltip(|_, cx| {
-                                            cx.new(|_| Hint("切换侧栏  Ctrl+Shift+E".into())).into()
-                                        })
-                                        .on_click(
-                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
-                                        )
-                                })
+                                .when(
+                                    self.host_dialog.is_none() && self.bookmarks.is_none(),
+                                    |d| {
+                                        d.cursor_pointer()
+                                            .hover(|s| s.bg(rgb(0x353535)))
+                                            .tooltip(|_, cx| {
+                                                cx.new(|_| Hint("切换侧栏  Ctrl+Shift+E".into()))
+                                                    .into()
+                                            })
+                                            .on_click(
+                                                cx.listener(|tem, _, w, cx| {
+                                                    tem.toggle_files(w, cx)
+                                                }),
+                                            )
+                                    },
+                                )
                                 .child(icon(
                                     Icon::Sidebar,
                                     19.,

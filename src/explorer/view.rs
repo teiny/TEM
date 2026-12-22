@@ -416,6 +416,17 @@ impl Tem {
                     }),
                 ),
             )
+            .when(self.remote.is_none(), |d| {
+                d.child(
+                    activity(
+                        "bookmarks",
+                        Icon::Bookmark,
+                        "主机书签  Ctrl+Shift+B",
+                        self.bookmarks.is_some(),
+                    )
+                    .on_click(cx.listener(|tem, _, window, cx| tem.open_bookmarks(window, cx))),
+                )
+            })
     }
 
     pub(crate) fn terminal_tab(&self) -> Div {

@@ -2,6 +2,7 @@ use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
+    Bookmark,
     Files,
     Terminal,
     Remote,
@@ -37,6 +38,7 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                 }
             };
             match kind {
+                Icon::Bookmark => line(5, 3, &[(19, 3), (19, 21), (12, 16), (5, 21), (5, 3)]),
                 Icon::Files => {
                     line(6, 17, &[(3, 17), (3, 2), (15, 2), (15, 5)]);
                     line(8, 7, &[(16, 7), (21, 12), (21, 22), (8, 22), (8, 7)]);

@@ -32,6 +32,22 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let (started, writing) = tokio::sync::oneshot::channel();
     let (resume, paused) = tokio::sync::oneshot::channel();
     let (address, username, password, finished) = desktop_server(Some((started, paused)));
+    dialog.update(cx, |dialog, cx| {
+        assert_eq!(dialog.address, "example.test");
+        dialog.edit(0..0, "user@", cx);
+        assert!(dialog.invalid);
+        assert_eq!(dialog.address, "example.test");
+        let end = dialog.address.len();
+        dialog.edit(end..end, ":2222", cx);
+        assert!(!dialog.invalid);
+    });
+    press(cx, "escape");
+    frame().await;
+    crate::bookmarks::desktop_test::select_saved_host(handle, cx, dir.path(), &address, username)
+        .await;
+    let dialog = handle
+        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
+        .unwrap();
     let replace = |cx: &mut AsyncApp, text: &str| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
@@ -52,16 +68,9 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         }
         panic!("SSH dialog did not reach the expected state");
     };
-    dialog.update(cx, |dialog, cx| {
-        assert_eq!(dialog.address, "example.test");
-        dialog.edit(0..0, "user@", cx);
-        assert!(dialog.invalid);
-        assert_eq!(dialog.address, "example.test");
-        let end = dialog.address.len();
-        dialog.edit(end..end, ":2222", cx);
-        assert!(!dialog.invalid);
+    dialog.update(cx, |dialog, _| {
+        assert_eq!(dialog.address, address);
         dialog.store = Some(HostStore::new(dir.path().to_owned()));
-        dialog.edit(0..dialog.address.len(), &address, cx);
     });
     press(cx, "enter");
     wait_for(cx, |state| matches!(state, State::Confirm(_))).await;
@@ -76,8 +85,10 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     .await;
     press(cx, "enter");
     wait_for(cx, |state| matches!(state, State::Login)).await;
-    replace(cx, username);
-    press(cx, "tab");
+    // The saved username is already in place and the password must still be empty.
+    dialog.update(cx, |view, _| {
+        assert!(view.login.text_for_range(0..1).is_none())
+    });
     frame().await;
     press(cx, "x");
     dialog.update(cx, |view, _| {

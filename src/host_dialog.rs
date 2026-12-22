@@ -40,8 +40,31 @@ pub(crate) struct HostDialog {
 }
 
 impl Tem {
+    pub(crate) fn connect_bookmark(
+        &mut self,
+        bookmark: crate::bookmarks::Bookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.host_dialog.is_some() || self.remote.is_some() {
+            return;
+        }
+        self.open_host_dialog(window, cx);
+        if let Some(dialog) = &self.host_dialog {
+            dialog.update(cx, |dialog, cx| {
+                dialog.address = bookmark.address;
+                dialog.selection = dialog.address.len()..dialog.address.len();
+                dialog.login = LoginForm::prefilled(bookmark.username, bookmark.key_path);
+                cx.notify();
+            });
+        }
+    }
+
     pub(crate) fn open_host_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_dialog.is_some() || !self.composition.text.is_empty() {
+        if self.host_dialog.is_some()
+            || self.bookmarks.is_some()
+            || !self.composition.text.is_empty()
+        {
             return;
         }
         let target = match &self.remote {
@@ -159,6 +182,8 @@ impl HostDialog {
             self.invalid = true;
         } else {
             let caret = range.start + text.len();
+            // An edited address is a new target. Never carry the bookmark's key to it.
+            self.login = LoginForm::default();
             self.address.replace_range(range, text);
             self.selection = caret..caret;
             self.invalid = false;

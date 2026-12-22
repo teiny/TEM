@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod bookmarks;
 mod explorer;
 mod frame;
 mod host_dialog;
@@ -39,6 +40,7 @@ struct Tem {
     focus: FocusHandle,
     app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
+    bookmarks: Option<gpui::Entity<bookmarks::BookmarkDialog>>,
     remote: Option<remote::Remote>,
     files_open: bool,
     local_files: explorer::Pane,
@@ -86,6 +88,7 @@ impl Tem {
         };
         cx.on_app_quit(|this, _| {
             this.host_dialog.take();
+            this.bookmarks.take();
             this.remote.take();
             this.session.take();
             async {}
@@ -96,6 +99,7 @@ impl Tem {
             focus,
             app_icon: frame::app_icon(cx),
             host_dialog: None,
+            bookmarks: None,
             remote: None,
             files_open: false,
             local_files: Default::default(),
@@ -165,7 +169,7 @@ impl Tem {
     }
 
     fn send(&mut self, bytes: &[u8]) {
-        if self.host_dialog.is_some() || !self.interactive() {
+        if self.host_dialog.is_some() || self.bookmarks.is_some() || !self.interactive() {
             return;
         }
         let term = &mut self.active_screen_mut().term;
@@ -301,7 +305,8 @@ impl Render for Tem {
             )
             .child(self.status_bar(&layout, grid, cx))
             .children(self.disconnect_notice(layout.queue_height, cx))
-            .children(self.host_dialog.clone());
+            .children(self.host_dialog.clone())
+            .children(self.bookmarks.clone());
         self.frame(body, window, cx)
     }
 }

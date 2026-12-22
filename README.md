@@ -21,6 +21,7 @@ same window. You can keep typing in the shell while files transfer.
 | --- | --- |
 | Local terminal | Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
+| Host bookmarks | Save, edit and delete connections. Search by name, host or username and reopen a saved connection after restarting TEM. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
 | SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
@@ -52,6 +53,21 @@ To compile without launching the application, run `cargo build --locked`.
 Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
 shell exits, the last screen stays visible until you close the window.
+
+## Save a host
+
+In the local terminal, choose the bookmark icon on the activity bar or press
+`Ctrl+Shift+B`. Choose **新建** (New), enter a name, host and username, then
+choose **保存** (Save). Use **选择私钥** (Choose private key) for key login.
+Otherwise TEM prompts for a password when connecting.
+
+Search the list, use ↑ or ↓ to pick a host and press Enter. Confirm the
+address with Enter to start host verification. Editing the address clears the
+prefilled login details. Use **编辑** (Edit) or **删除** (Delete) on a row
+to update or remove it. Deleting a bookmark does not remove the trusted host key.
+
+TEM stores only the name, address, username and optional private key path
+in `TEM/bookmarks.json` under the local application data directory.
 
 ## Verify an SSH host
 
