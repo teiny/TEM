@@ -90,7 +90,13 @@ fn remote_parents_always_use_posix_separators() {
 
 #[test]
 fn only_docked_panels_reduce_terminal_columns() {
-    let layout = |width, open| Layout::new(size(px(width), px(600.)), open);
+    let layout = |width, open| {
+        Layout::new(
+            size(px(width), px(600.)),
+            open,
+            px(crate::frame::TITLE_HEIGHT),
+        )
+    };
     for width in [300., 540., 699.] {
         assert_eq!(layout(width, true).grid, layout(width, false).grid);
         assert!(layout(width, true).overlay);
@@ -101,4 +107,19 @@ fn only_docked_panels_reduce_terminal_columns() {
     assert!(!open.overlay);
     assert!(open.grid.cols < closed.grid.cols);
     assert_eq!(open.grid.rows, closed.grid.rows);
+}
+
+#[test]
+fn client_title_and_tab_each_reserve_their_own_space() {
+    use crate::frame::TITLE_HEIGHT;
+    let size = size(px(960.), px(600.));
+    let framed = Layout::new(size, false, px(TITLE_HEIGHT));
+    let native = Layout::new(size, false, px(0.));
+    assert_eq!(framed.grid.cols, native.grid.cols);
+    assert_eq!(framed.grid.rows, 23);
+    assert_eq!(native.grid.rows, 24);
+
+    let short = Layout::new(gpui::size(px(960.), px(320.)), false, px(TITLE_HEIGHT));
+    assert!(!short.tab);
+    assert_eq!(short.grid.rows, 11);
 }

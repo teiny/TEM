@@ -1,0 +1,347 @@
+//! Client-drawn window chrome. Keep the terminal canvas and its input bounds inside the frame.
+use crate::{
+    Tem,
+    explorer::{Hint, Icon, Layout, icon},
+    screen::GridSize,
+};
+use gpui::{
+    Bounds, Context, Div, MouseButton, Pixels, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowOptions, div, point, prelude::*, px, rgb,
+};
+
+mod resize;
+
+pub(crate) const CHROME: u32 = 0x181818;
+pub(crate) const BORDER: u32 = 0x2b2b2b;
+pub(crate) const ACCENT: u32 = 0x0078d4;
+pub(crate) const MUTED: u32 = 0x9d9d9d;
+pub(crate) const FOREGROUND: u32 = 0xcccccc;
+pub(crate) const TITLE_HEIGHT: f32 = 35.;
+pub(crate) const STATUS_HEIGHT: f32 = 22.;
+const ICON_SIZE: f32 = 21.;
+
+pub(crate) fn app_icon(cx: &gpui::App) -> std::sync::Arc<gpui::RenderImage> {
+    // Render once in color. GPUI's svg element paints a monochrome mask.
+    cx.svg_renderer()
+        .render_single_frame(
+            include_bytes!("../assets/brand/tem-compact.svg"),
+            ICON_SIZE / 16.,
+        )
+        .expect("valid bundled TEM icon")
+}
+
+pub(crate) fn options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(12.), px(10.))),
+        }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_decorations: Some(WindowDecorations::Client),
+        #[cfg(target_os = "linux")]
+        icon: Some(
+            image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/tem.png")))
+                .expect("valid TEM X11 icon")
+                .into_rgba8()
+                .into(),
+        ),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn height(window: &Window) -> Pixels {
+    if window.is_fullscreen()
+        || (cfg!(target_os = "linux")
+            && matches!(window.window_decorations(), gpui::Decorations::Server))
+    {
+        px(0.)
+    } else {
+        px(TITLE_HEIGHT)
+    }
+}
+
+// Mark only blank regions as draggable. An enclosing Drag hitbox also matches
+// its children on Windows, swallowing clicks on the connection and layout buttons.
+fn drag_region() -> Div {
+    div()
+        .h_full()
+        .window_control_area(WindowControlArea::Drag)
+        .when(!cfg!(windows), |d| {
+            d.on_mouse_down(MouseButton::Left, |event, w, _| {
+                if event.click_count == 2 {
+                    if cfg!(target_os = "macos") {
+                        w.titlebar_double_click();
+                    } else if w.window_controls().maximize {
+                        w.zoom_window();
+                    }
+                } else {
+                    w.start_window_move();
+                }
+            })
+            .on_mouse_down(MouseButton::Right, |event, w, _| {
+                if cfg!(target_os = "linux") && w.window_controls().window_menu {
+                    w.show_window_menu(event.position);
+                }
+            })
+        })
+}
+
+fn controls(window: &Window) -> Div {
+    use WindowControlArea::{Close, Max, Min};
+    let supported = window.window_controls();
+    let maximize = if window.is_maximized() {
+        Icon::Restore
+    } else {
+        Icon::Maximize
+    };
+    let buttons = [
+        (Min, Icon::Minimize, supported.minimize),
+        (Max, maximize, supported.maximize),
+        (Close, Icon::Close, true),
+    ];
+    div()
+        .h_full()
+        .flex()
+        .flex_none()
+        .children(buttons.into_iter().filter(|b| b.2).map(|(area, glyph, _)| {
+            div()
+                .id(("caption", area as usize))
+                .h_full()
+                .w(px(46.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |d| d.bg(rgb(if area == Close { 0xc42b1c } else { 0x373737 })))
+                // Windows handles the non-client click itself, including Snap Layouts.
+                .window_control_area(area)
+                .when(cfg!(target_os = "linux"), |d| {
+                    d.on_click(move |_, w, _| match area {
+                        Min => w.minimize_window(),
+                        Max => w.zoom_window(),
+                        Close => w.remove_window(),
+                        _ => unreachable!(),
+                    })
+                })
+                .child(icon(glyph, 16., FOREGROUND))
+        }))
+}
+
+impl Tem {
+    fn connection_title(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
+        let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
+        let title = match &self.remote {
+            None => "连接到 SSH 主机".to_owned(),
+            Some(remote) if remote.ended() => "重新连接 SSH".to_owned(),
+            Some(remote) => format!("{}@{}", remote.target.username, remote.target.address),
+        };
+        let enabled = can_connect && self.host_dialog.is_none();
+        let field = if enabled { div() } else { drag_region() };
+        field
+            .id("connection-title")
+            .w((width * 0.4).min(px(520.)))
+            .h(px(23.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .px_2()
+            .gap_2()
+            .rounded(px(5.))
+            .bg(rgb(0x252525))
+            .border_1()
+            .border_color(rgb(0x414141))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x303030)).border_color(rgb(0x606060)))
+                    .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+            })
+            .child(icon(Icon::Host, 16., FOREGROUND))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .child(title),
+            )
+            .when(can_connect && width >= px(760.), |d| {
+                d.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(rgb(MUTED))
+                        .child("Ctrl+Shift+H"),
+                )
+            })
+    }
+
+    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let width = window.viewport_size().width;
+        let mac = cfg!(target_os = "macos");
+        div()
+            .h(px(TITLE_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(rgb(CHROME))
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .text_color(rgb(FOREGROUND))
+            .text_size(px(12.))
+            .child(
+                drag_region()
+                    .flex_1()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .ml(px(if mac { 82. } else { 14. }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                gpui::img(self.app_icon.clone())
+                                    .size(px(ICON_SIZE))
+                                    .flex_none(),
+                            )
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("TEM")),
+                    ),
+            )
+            .when(width >= px(640.), |d| {
+                d.child(self.connection_title(width, cx))
+            })
+            .child(
+                div()
+                    .min_w(px(if mac { 0. } else { 138. }))
+                    .flex_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(drag_region().flex_1())
+                    .when(width >= px(460.), |d| {
+                        d.child(
+                            div()
+                                .id("toggle-sidebar")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(25.))
+                                .mr_2()
+                                .rounded_sm()
+                                .when(self.host_dialog.is_none(), |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(rgb(0x353535)))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| Hint("切换侧栏  Ctrl+Shift+E".into())).into()
+                                        })
+                                        .on_click(
+                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
+                                        )
+                                })
+                                .child(icon(
+                                    Icon::Sidebar,
+                                    19.,
+                                    if self.files_open { 0xffffff } else { MUTED },
+                                )),
+                        )
+                    })
+                    .when(!mac, |d| d.child(controls(window))),
+            )
+    }
+
+    pub(crate) fn frame(&self, body: Div, window: &Window, cx: &Context<Self>) -> Div {
+        let root = div()
+            .relative()
+            .size_full()
+            .when(cfg!(windows), |d| d.font_family("Segoe UI"))
+            .flex()
+            .flex_col()
+            .when(height(window) > px(0.), |d| {
+                d.child(self.titlebar(window, cx))
+            })
+            .child(body);
+        root.when(cfg!(target_os = "linux"), |d| resize::with_edges(d, window))
+    }
+
+    pub(crate) fn status_bar(&self, layout: &Layout, grid: GridSize, cx: &Context<Self>) -> Div {
+        let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
+        let status = match &self.remote {
+            Some(remote) => remote.status(),
+            None if layout.tab && self.session.is_some() => "本地终端".to_owned(),
+            None => self.status.clone(),
+        };
+        div()
+            .h(px(STATUS_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .pr_3()
+            .gap_3()
+            .bg(rgb(CHROME))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .text_color(rgb(FOREGROUND))
+            .text_size(px(12.))
+            .child(
+                div()
+                    .id("remote-status")
+                    .h_full()
+                    .px_2()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .bg(rgb(ACCENT))
+                    .text_color(rgb(0xffffff))
+                    .when(can_connect, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x026ec1)))
+                            .tooltip(|_, cx| {
+                                cx.new(|_| Hint("连接 SSH 主机  Ctrl+Shift+H".into()))
+                                    .into()
+                            })
+                            .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+                    })
+                    .child(icon(Icon::Remote, 16., 0xffffff))
+                    .child("SSH"),
+            )
+            .when(!layout.rail, |d| {
+                d.child(
+                    div()
+                        .id("narrow-files")
+                        .cursor_pointer()
+                        .flex_none()
+                        .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)))
+                        .child(if self.files_open { "收起" } else { "文件" }),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(!self.interactive(), |d| d.text_color(rgb(0xe7b777)))
+                    .child(status),
+            )
+            .when(!can_connect, |d| {
+                d.child(
+                    div()
+                        .id("disconnect")
+                        .flex_none()
+                        .cursor_pointer()
+                        .px_2()
+                        .hover(|s| s.bg(rgb(0x363636)))
+                        .on_click(cx.listener(|tem, _, w, cx| tem.return_local(w, cx)))
+                        .child("断开"),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .child(format!("{} × {}", grid.cols, grid.rows)),
+            )
+            .when(grid.cols >= 42, |bar| bar.child("UTF-8"))
+    }
+}

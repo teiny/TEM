@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     Tem,
+    frame::{ACCENT, BORDER, CHROME},
     ssh::{Batch, Direction, TransferError, TransferEvent},
 };
 
@@ -286,7 +287,7 @@ impl Tem {
                             .flex()
                             .items_center()
                             .border_b_2()
-                            .border_color(rgb(0x3794ff))
+                            .border_color(rgb(ACCENT))
                             .child(format!("{direction}队列")),
                     )
                     .child(
@@ -358,9 +359,9 @@ impl Tem {
             div()
                 .flex_none()
                 .h(layout.queue_height)
-                .bg(rgb(0x1e1e1e))
+                .bg(rgb(CHROME))
                 .border_t_1()
-                .border_color(rgb(0x303031))
+                .border_color(rgb(BORDER))
                 .flex()
                 .flex_col()
                 .overflow_hidden()

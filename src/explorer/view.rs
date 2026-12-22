@@ -3,18 +3,16 @@ use super::{
     icons::{Icon, icon},
 };
 use crate::{
-    PADDING, SHELL, STATUS_HEIGHT, Tem,
+    PADDING, SHELL, Tem,
+    frame::{self, ACCENT, BORDER, CHROME, FOREGROUND, MUTED, STATUS_HEIGHT},
     screen::{BACKGROUND, GridSize},
 };
 use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, px, rgb, uniform_list};
 use std::rc::Rc;
 
-const RAIL: f32 = 46.;
+const RAIL: f32 = 48.;
 const PANEL: f32 = 280.;
 const TAB: f32 = 35.;
-const BORDER: u32 = 0x303031;
-const MUTED: u32 = 0x9d9d9d;
-const ACCENT: u32 = 0x3794ff;
 
 pub(crate) struct Layout {
     pub rail: bool,
@@ -25,7 +23,8 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub fn new(size: Size<Pixels>, open: bool) -> Self {
+    pub fn new(mut size: Size<Pixels>, open: bool, title_height: Pixels) -> Self {
+        size.height -= title_height;
         let rail = size.width >= px(460.);
         let tab = rail && size.height >= px(300.);
         let overlay = open && size.width < px(700.);
@@ -47,7 +46,7 @@ impl Layout {
     }
 }
 
-pub(super) struct Hint(pub(super) String);
+pub(crate) struct Hint(pub(crate) String);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -61,7 +60,7 @@ impl Render for Hint {
             .border_1()
             .border_color(rgb(0x454545))
             .text_size(px(12.))
-            .text_color(rgb(0xeeeeee))
+            .text_color(rgb(FOREGROUND))
             .child(self.0.clone())
     }
 }
@@ -78,7 +77,7 @@ fn button(id: &'static str, kind: Icon, label: &'static str) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|s| s.bg(rgb(0x353535)))
         .tooltip(move |_, cx| cx.new(|_| Hint(label.to_owned())).into())
-        .child(icon(kind, 16., 0xcccccc))
+        .child(icon(kind, 16., FOREGROUND))
 }
 
 fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>) -> Stateful<Div> {
@@ -109,10 +108,10 @@ fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>)
         .rounded_sm()
         .text_size(px(12.))
         .text_color(rgb(color))
-        .bg(rgb(if enabled { 0x0e639c } else { 0x292929 }))
+        .bg(rgb(if enabled { ACCENT } else { 0x292929 }))
         .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_owned())).into())
         .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(rgb(0x1177bb))).on_click(
+            d.cursor_pointer().hover(|s| s.bg(rgb(0x026ec1))).on_click(
                 cx.listener(move |tem, _, window, cx| tem.start_transfer(side, window, cx)),
             )
         })
@@ -130,8 +129,8 @@ fn activity(id: &'static str, kind: Icon, label: &'static str, active: bool) -> 
         .justify_center()
         .cursor_pointer()
         .border_l_2()
-        .border_color(rgb(if active { ACCENT } else { 0x181818 }))
-        .when(!active, |d| d.opacity(0.65).hover(|s| s.opacity(1.)))
+        .border_color(rgb(if active { ACCENT } else { CHROME }))
+        .when(!active, |d| d.opacity(0.56).hover(|s| s.opacity(1.)))
         .tooltip(move |_, cx| cx.new(|_| Hint(label.to_owned())).into())
         .child(icon(kind, 24., 0xf0f0f0))
 }
@@ -187,7 +186,7 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                     .gap_2()
                     .when(available, |d| d.cursor_pointer())
                     .when(!available, |d| d.opacity(0.6))
-                    .when(active, |d| d.bg(rgb(0x04395e)))
+                    .when(active, |d| d.bg(rgb(0x37373d)))
                     .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
                     .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
                     .on_click(move |event, _, cx| {
@@ -276,7 +275,7 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                 .child(icon(
                     if pane.folded { Icon::Right } else { Icon::Down },
                     14.,
-                    0xcccccc,
+                    FOREGROUND,
                 ))
                 .child(
                     div()
@@ -383,7 +382,7 @@ impl Tem {
             .as_ref()
             .map_or(px(0.), |r| r.transfers.height(size.height));
         size.height -= queue_height;
-        let mut layout = Layout::new(size, self.files_open);
+        let mut layout = Layout::new(size, self.files_open, frame::height(window));
         layout.queue_height = queue_height;
         layout
     }
@@ -391,6 +390,7 @@ impl Tem {
     pub(crate) fn activity_bar(&self, cx: &Context<Self>) -> Div {
         div()
             .w(px(RAIL))
+            .bg(rgb(CHROME))
             .flex_none()
             .flex()
             .flex_col()
@@ -418,12 +418,16 @@ impl Tem {
             )
     }
 
-    pub(crate) fn terminal_tab(&self, status: &str) -> Div {
-        let name = if self.remote.is_some() { status } else { SHELL };
+    pub(crate) fn terminal_tab(&self) -> Div {
+        let name = if self.remote.is_some() {
+            "SSH 终端"
+        } else {
+            SHELL
+        };
         div()
             .h(px(TAB))
             .flex_none()
-            .bg(rgb(0x131313))
+            .bg(rgb(CHROME))
             .flex()
             .overflow_hidden()
             .child(
@@ -432,14 +436,21 @@ impl Tem {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .px_3()
+                    .px_4()
                     .bg(rgb(BACKGROUND))
                     .border_t_1()
                     .border_color(rgb(ACCENT))
-                    .text_color(rgb(0xeeeeee))
+                    .text_color(rgb(0xffffff))
                     .text_size(px(13.))
                     .child(icon(Icon::Terminal, 16., 0x75beff))
-                    .child(div().truncate().child(name.to_owned())),
+                    .child(div().truncate().child(name)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .border_l_1()
+                    .border_b_1()
+                    .border_color(rgb(BORDER)),
             )
     }
 
@@ -472,9 +483,9 @@ impl Tem {
                             .items_center()
                             .justify_center()
                             .py_1()
-                            .bg(rgb(0x0e639c))
+                            .bg(rgb(ACCENT))
                             .rounded_sm()
-                            .hover(|s| s.bg(rgb(0x1177bb)))
+                            .hover(|s| s.bg(rgb(0x026ec1)))
                             .cursor_pointer()
                             .text_color(rgb(0xffffff))
                             .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
@@ -504,16 +515,16 @@ impl Tem {
                     .occlude()
                     .shadow_lg()
             })
-            .bg(rgb(0x1e1e1e))
+            .bg(rgb(CHROME))
             .text_size(px(13.))
-            .text_color(rgb(0xcccccc))
+            .text_color(rgb(FOREGROUND))
             .border_r_1()
             .border_color(rgb(BORDER))
             .child(
                 div()
                     .h(px(TAB))
                     .flex_none()
-                    .pl_4()
+                    .pl(px(20.))
                     .pr_2()
                     .flex()
                     .items_center()

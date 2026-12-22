@@ -1,9 +1,15 @@
 use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
 
 #[derive(Clone, Copy)]
-pub(super) enum Icon {
+pub(crate) enum Icon {
     Files,
     Terminal,
+    Remote,
+    Host,
+    Sidebar,
+    Minimize,
+    Maximize,
+    Restore,
     Folder,
     File,
     Link,
@@ -17,7 +23,7 @@ pub(super) enum Icon {
     Open,
 }
 
-pub(super) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
+pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
@@ -40,6 +46,25 @@ pub(super) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                     line(2, 4, &[(22, 4), (22, 20), (2, 20), (2, 4)]);
                     line(6, 8, &[(10, 12), (6, 16)]);
                     line(12, 16, &[(18, 16)]);
+                }
+                Icon::Remote => {
+                    line(3, 3, &[(12, 12), (3, 21)]);
+                    line(22, 6, &[(16, 12), (22, 18)]);
+                }
+                Icon::Host => {
+                    line(2, 4, &[(22, 4), (22, 17), (2, 17), (2, 4)]);
+                    line(12, 17, &[(12, 21)]);
+                    line(6, 21, &[(18, 21)]);
+                }
+                Icon::Sidebar => {
+                    line(2, 3, &[(22, 3), (22, 21), (2, 21), (2, 3)]);
+                    line(9, 3, &[(9, 21)]);
+                }
+                Icon::Minimize => line(5, 12, &[(19, 12)]),
+                Icon::Maximize => line(5, 5, &[(19, 5), (19, 19), (5, 19), (5, 5)]),
+                Icon::Restore => {
+                    line(5, 9, &[(15, 9), (15, 19), (5, 19), (5, 9)]);
+                    line(9, 9, &[(9, 5), (19, 5), (19, 15), (15, 15)]);
                 }
                 Icon::Folder => line(2, 4, &[(9, 4), (12, 7), (22, 7), (22, 20), (2, 20), (2, 4)]),
                 Icon::File => {

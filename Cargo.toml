@@ -5,6 +5,16 @@ edition = "2024"
 description = "TEM, a desktop terminal built with Rust and GPUI"
 repository = "https://github.com/teiny/TEM"
 license-file = "LICENSE"
+include = [
+    "/src/**",
+    "/tests/**",
+    "/assets/brand/**",
+    "/build.rs",
+    "/rust-toolchain.toml",
+    "/README.md",
+    "/README.zh-CN.md",
+    "/LICENSE",
+]
 
 [dependencies]
 alacritty_terminal = { version = "0.26.0", default-features = false }
@@ -25,3 +35,11 @@ zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+embed-resource = "3"
+image = { version = "0.25", default-features = false, features = ["ico"] }
+resvg = { version = "0.49", default-features = false }

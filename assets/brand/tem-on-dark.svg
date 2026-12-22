@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="TEM">
+  <title>TEM</title>
+  <defs>
+    <linearGradient id="over" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#40e6ff"/><stop offset="1" stop-color="#0a9fff"/>
+    </linearGradient>
+    <linearGradient id="under" gradientUnits="userSpaceOnUse" x1="64" y1="49" x2="22" y2="116">
+      <stop stop-color="#0989ff"/><stop offset=".5" stop-color="#326fff"/><stop offset="1" stop-color="#6684ff"/>
+    </linearGradient>
+    <linearGradient id="return" gradientUnits="userSpaceOnUse" x1="75" y1="55" x2="119" y2="82">
+      <stop stop-color="#365eff"/><stop offset="1" stop-color="#578aff"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#return)" d="M56 47h24l43 35h-23z"/>
+  <path fill="url(#under)" d="M56 47h24l-54 69H2z"/>
+  <path fill="url(#over)" d="M9 9h25l46 38H56z"/>
+  <g fill="#f2f8ff" transform="translate(53 88) skewX(-9)">
+    <path d="M0 0h22v6H7v5h13v6H7v5h15v6H0z"/>
+    <path d="M26 28V0h8l6 12 6-12h8v28h-7V12l-5 10h-4l-5-10v16z"/>
+    <path fill="#26e6eb" d="M58 22h16v6H58z"/>
+  </g>
+</svg>

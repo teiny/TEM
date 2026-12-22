@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::{
     Tem,
+    frame::{ACCENT, BORDER, CHROME},
     ssh::{Endpoint, Failure, HostStore, Probe, Prompt, Verified},
 };
 
@@ -236,9 +237,9 @@ impl HostDialog {
             .w_full()
             .px_2()
             .py_1()
-            .bg(rgb(0x181818))
+            .bg(rgb(CHROME))
             .border_1()
-            .border_color(rgb(if self.invalid { 0xf48771 } else { 0x3794ff }))
+            .border_color(rgb(if self.invalid { 0xf48771 } else { ACCENT }))
             .font_family("Consolas")
             .text_size(px(14.))
             .overflow_hidden()
@@ -352,8 +353,8 @@ fn button(label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
         .py_1()
         .rounded_sm()
         .cursor_pointer()
-        .bg(rgb(if primary { 0x0e639c } else { 0x383838 }))
-        .hover(move |b| b.bg(rgb(if primary { 0x1177bb } else { 0x484848 })))
+        .bg(rgb(if primary { ACCENT } else { 0x383838 }))
+        .hover(move |b| b.bg(rgb(if primary { 0x026ec1 } else { 0x484848 })))
         .text_color(rgb(0xffffff))
         .child(label)
 }
@@ -535,11 +536,11 @@ impl Render for HostDialog {
                     .max_w(px(550.))
                     .max_h_full()
                     .overflow_y_scroll()
-                    .bg(rgb(0x252526))
-                    .rounded_lg()
+                    .bg(rgb(0x222222))
+                    .rounded_md()
                     .shadow_lg()
                     .border_1()
-                    .border_color(rgb(0x454545))
+                    .border_color(rgb(BORDER))
                     .text_color(rgb(0xd4d4d4))
                     .text_size(px(14.))
                     .child(

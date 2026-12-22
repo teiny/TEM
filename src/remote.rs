@@ -93,9 +93,9 @@ impl Remote {
 
     pub fn status(&self) -> String {
         let label = match self.state {
-            State::Opening => "SSH · 正在打开",
-            State::Running => "SSH",
-            State::Ended(_) => "SSH · 已断开",
+            State::Opening => "正在打开",
+            State::Running => "已连接",
+            State::Ended(_) => "已断开",
         };
         format!("{label}  {}@{}", self.target.username, self.target.address)
     }
@@ -195,7 +195,7 @@ impl Tem {
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(crate::STATUS_HEIGHT) + queue_height)
+                .bottom(px(crate::frame::STATUS_HEIGHT) + queue_height)
                 .occlude()
                 .flex()
                 .flex_wrap()

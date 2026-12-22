@@ -20,7 +20,7 @@ use crate::input::Composition;
 
 pub(crate) const CELL_W: f32 = 9.;
 pub(crate) const CELL_H: f32 = 21.;
-pub(crate) const BACKGROUND: u32 = 0x181818;
+pub(crate) const BACKGROUND: u32 = 0x1f1f1f;
 const FOREGROUND: u32 = 0xd4d4d4;
 const ACCENT: u32 = 0x75beff;
 

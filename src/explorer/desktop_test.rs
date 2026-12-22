@@ -111,11 +111,14 @@ pub(crate) async fn exercise(
         panic!("explorer, remote resize or echo stalled");
     };
 
-    toggle(cx);
+    let title = crate::frame::TITLE_HEIGHT;
+    let bottom = 600. - crate::frame::STATUS_HEIGHT;
+    // Open using the custom title bar. Keyboard toggling is exercised below.
+    click(cx, 800., title / 2., Modifiers::none());
     wait(cx, "").await;
     // Hit the first local directory through the rendered list.
     frame().await;
-    click(cx, 105., 101., Modifiers::none());
+    click(cx, 105., title + 101., Modifiers::none());
     handle
         .update(cx, |tem, window, cx| {
             assert!(tem.files_open && tem.layout(window).grid.cols < original.cols);
@@ -142,9 +145,9 @@ pub(crate) async fn exercise(
     wait(cx, "").await;
     // Select the three files below the subdirectory, then use the upload button.
     frame().await;
-    click(cx, 105., 125., Modifiers::none());
-    click(cx, 105., 149., Modifiers::control());
-    click(cx, 105., 173., Modifiers::control_shift());
+    click(cx, 105., title + 125., Modifiers::none());
+    click(cx, 105., title + 149., Modifiers::control());
+    click(cx, 105., title + 173., Modifiers::control_shift());
     handle
         .update(cx, |tem, _, _| {
             assert_eq!(tem.local_files.path, Some(Location::Local(local)));
@@ -156,7 +159,7 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     frame().await;
-    click(cx, 293., 50., Modifiers::none());
+    click(cx, 293., title + 50., Modifiers::none());
     // Hold the second WRITE until the actual window displays progress and
     // the SSH terminal receives an echo with the queue collapsed.
     writing.await.unwrap();
@@ -170,10 +173,20 @@ pub(crate) async fn exercise(
                     .transfers
                     .has_partial_progress()
             );
+            let size = tem.bounds.size;
+            assert_eq!(
+                crate::GridSize::fit(size.width, size.height),
+                tem.layout(w).grid
+            );
             tem.layout(w).queue_height
         })
         .unwrap();
-    click(cx, 400., 470., Modifiers::none());
+    click(
+        cx,
+        400.,
+        bottom - f32::from(expanded) + 16.,
+        Modifiers::none(),
+    );
     handle
         .update(cx, |tem, w, cx| {
             assert!(tem.layout(w).queue_height < expanded);
@@ -189,7 +202,7 @@ pub(crate) async fn exercise(
             break;
         }
     }
-    click(cx, 400., 556., Modifiers::none());
+    click(cx, 400., bottom - 18., Modifiers::none());
     frame().await;
     handle
         .update(cx, |tem, w, _| {
@@ -221,7 +234,12 @@ pub(crate) async fn exercise(
         .unwrap();
     wait(cx, "").await;
     frame().await;
-    click(cx, 293., 320., Modifiers::none());
+    click(
+        cx,
+        293.,
+        (title + 35. + bottom) / 2. + 15.,
+        Modifiers::none(),
+    );
     wait(cx, "").await;
     for (name, bytes) in batch {
         assert_eq!(fs::read(target.join(name)).unwrap(), bytes);

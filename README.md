@@ -1,11 +1,31 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/tem-on-dark.svg">
+    <img src="assets/brand/tem-on-light.svg" width="112" height="112" alt="TEM">
+  </picture>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md" lang="zh-CN">简体中文</a>
+</p>
+
 # TEM
 
 TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.rs/).
+Run commands on a remote host over SSH and transfer files over SFTP in the
+same window. You can keep typing in the shell while files transfer.
 
-The preview starts a local terminal with Windows PowerShell on Windows and the
-default shell on macOS and Linux. Windows is the first release target. CI builds
-all three platforms. The preview supports interactive SSH sessions with
-host verification, password or private key authentication and SFTP transfers.
+## Features
+
+| Feature | What you can do in the current preview |
+| --- | --- |
+| Local terminal | Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
+| SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
+| Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
+| File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
+| SFTP transfers | Upload or download a batch of regular files, track individual progress, and cancel remaining transfers. TEM skips existing files at the destination. |
+
+Windows is the first release target. CI builds the preview on Windows, macOS and Linux.
 
 ## Build and run
 
@@ -35,14 +55,15 @@ shell exits, the last screen stays visible until you close the window.
 
 ## Verify an SSH host
 
-Choose **SSH** in the status bar or press `Ctrl+Shift+H`. Enter a hostname or
+Choose **连接到 SSH 主机** (Connect to SSH host) in the title bar or **SSH**
+in the status bar. You can also press `Ctrl+Shift+H`. Enter a hostname or
 IP address, optionally followed by a port, for example `example.org:2222` or
 `[::1]:2222`. The default port is 22. Press Enter to start the handshake.
 
 On first use, compare the full SHA-256 fingerprint with one obtained from
 the server administrator through a trusted channel. Choose **信任并保存**
-(`Ctrl+Enter`) only if the fingerprints match. Choose **拒绝** or press
-`Esc` to leave the host untrusted.
+(Trust and save) or press `Ctrl+Enter` only if the fingerprints match.
+Choose **拒绝** (Reject) or press `Esc` to leave the host untrusted.
 
 TEM stores one public key per host and port under `TEM/host-keys` in your
 local application data directory. It leaves OpenSSH's `known_hosts` untouched.
@@ -51,40 +72,44 @@ the original record. Contact the administrator before trying again.
 
 ## Log in over SSH
 
-After verifying the host, choose **继续登录** or press Enter. Enter your
-username, then choose a method.
+After verifying the host, choose **继续登录** (Continue to login) or press
+Enter. Enter your username, then choose a method.
 
-- **密码** — Enter your SSH account password.
-- **私钥** — Choose **选择私钥** to select a local private key file (up to
-  1 MiB). Enter its passphrase, or leave the field empty for an unencrypted key.
+- **密码** (Password) — Enter your SSH account password.
+- **私钥** (Private key) — Choose **选择私钥** (Select private key) to open a
+  local key file up to 1 MiB. Enter its passphrase, or leave the field empty
+  for an unencrypted key.
 
-Use Tab to switch between the username and secret fields. Click **登录** or
-press Enter in the secret field. TEM checks the saved host key again on every
-login connection before sending authentication requests. If authentication
-fails, check the username and method, re-enter the secret and try again.
+Use Tab to switch between the username and password or passphrase fields.
+Choose **登录** (Log in) or press Enter in the password or passphrase field.
+TEM checks the saved host key again before sending each authentication request.
+If authentication fails, check the username and method, re-enter the password
+or passphrase and try again.
 TEM does not save passwords, passphrases or copies of private keys.
 
 ## Work in a remote shell
 
 After login, TEM opens an interactive shell on the authenticated connection.
 The status bar shows the remote account, host and port. The local session
-continues running separately. Choose **断开** to disconnect and return to it.
+continues running separately. Choose **断开** (Disconnect) to return to it.
 
 TEM requests an `xterm-256color` terminal and sends updated rows and columns
 when you resize the window. In Vim, use Esc to leave insert mode and
 `Ctrl+V` for visual block mode. Use `Ctrl+Shift+V` to paste.
 
 If the shell exits or the connection drops, the last remote screen stays
-visible and stops accepting input. Choose **返回本地** for the local terminal
-or **重新连接** (`Ctrl+Shift+H`) to authenticate again. Reconnecting checks
-the host key and starts a new session with an empty terminal. TEM never
-replays commands from the previous session.
+visible and stops accepting input. Choose **返回本地** (Return to local)
+to use the local terminal. To authenticate again, choose **重新连接**
+(Reconnect) or press `Ctrl+Shift+H`. TEM checks the host key and starts a new
+session with an empty terminal. It never replays commands from the previous
+session.
 
 ## Browse local and remote files
 
-Click the files icon on the left or press `Ctrl+Shift+E` to toggle the
-Explorer. In a narrow window, choose **文件** in the status bar. Press
-`Esc` to dismiss the narrow overlay before typing into the terminal.
+Toggle the Explorer with the sidebar button in the title bar, the files
+icon on the left, or `Ctrl+Shift+E`. In a narrow window, choose **文件** (Files) in
+the status bar. Press `Esc` to dismiss the overlay before typing into the
+terminal.
 
 The upper section starts in your home directory. Use the open-folder button
 to choose another local folder or drive. The lower section shows the SFTP
@@ -105,18 +130,19 @@ Open both the local and remote directories in the Explorer. Click a file
 to select it. Use Ctrl-click (Cmd-click on macOS) to toggle individual files
 or Shift-click to select a range. Directories and symbolic links are excluded.
 
-- Choose **上传** in the local section to upload to the current remote directory.
-- Choose **下载** in the remote section to download to the current local directory.
+- Choose **上传** (Upload) in the local section to send files to the current remote directory.
+- Choose **下载** (Download) in the remote section to save files in the current local directory.
 
 TEM processes one batch at a time. The bottom panel shows the destination,
 byte counts and status for each file. Click its heading to collapse it and
 keep using the terminal. Browsing elsewhere does not change the destination.
-Choose **取消传输** to cancel the remaining work. Completed files stay in place.
+Choose **取消传输** (Cancel transfer) to cancel the remaining work.
+Completed files stay in place.
 
 TEM skips existing targets and writes new files through temporary files.
 If a connection drops during a transfer, check the destination before
-resending anything marked **待核实**. An interrupted upload can leave a
-temporary `.tem-*.part` file on the server.
+resending anything marked **待核实** (Needs verification). An interrupted
+upload can leave a temporary `.tem-*.part` file on the server.
 
 ## Tests
 
@@ -127,12 +153,19 @@ and an echo shell exercise concurrent directory reads, batch round trips,
 cancellation, permission errors and channel restrictions without requiring
 an external server.
 
-On a Windows desktop, run the PowerShell and GPUI checks with
-`cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1`.
+On a Windows desktop, use the following command to check PowerShell and GPUI.
+
+```sh
+cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1
+```
 
 For the full-screen editor test, install Vim on PATH or set `TEM_TEST_VIM`
-to its executable path. Run
-`cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact`.
+to its executable path. Then run the following command.
+
+```sh
+cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact
+```
+
 The test runs Vim in a temporary directory behind a loopback SSH connection,
 edits a file, resizes the terminal and verifies the saved contents.
 

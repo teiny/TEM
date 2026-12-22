@@ -39,11 +39,8 @@ fn desktop_round_trip() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(960.), px(600.)), cx))),
-                titlebar: Some(TitlebarOptions { title: Some("TEM · PowerShell test".into()), ..Default::default() }),
-                ..Default::default()
-            };
+            let bounds = Bounds::centered(None, size(px(960.), px(600.)), cx);
+            let options = frame::options("TEM · PowerShell test", bounds);
             let open = cx.open_window(options, |window, cx| cx.new(|cx| Tem::new(window, cx)));
             cx.spawn(async move |cx| {
                 let handle = open.await.unwrap();

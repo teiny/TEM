@@ -16,8 +16,9 @@ use crate::{
     ssh::{FileError, RemoteListing},
 };
 
+pub(crate) use icons::{Icon, icon};
 pub(crate) use transfers::Transfers;
-pub(super) use view::Layout;
+pub(crate) use view::{Hint, Layout};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {

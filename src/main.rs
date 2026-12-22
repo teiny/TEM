@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod explorer;
+mod frame;
 mod host_dialog;
 mod input;
 mod pty;
@@ -11,7 +12,7 @@ mod ssh;
 #[cfg(all(test, windows))]
 mod windows_test;
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use alacritty_terminal::{
     grid::Scroll,
@@ -19,8 +20,8 @@ use alacritty_terminal::{
 };
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementInputHandler, FocusHandle, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, QuitMode, ScrollDelta, ScrollEvent, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, canvas, div, prelude::*, px, rgb, size,
+    MouseDownEvent, MouseMoveEvent, Pixels, QuitMode, ScrollDelta, ScrollEvent, Window, canvas,
+    div, prelude::*, px, rgb, size,
 };
 
 use input::Composition;
@@ -28,7 +29,6 @@ use pty::{Output, Session};
 use screen::{BACKGROUND, CELL_H, GridSize, Screen};
 
 const PADDING: f32 = 12.;
-const STATUS_HEIGHT: f32 = 25.;
 const SHELL: &str = if cfg!(windows) {
     "Windows PowerShell"
 } else {
@@ -37,6 +37,7 @@ const SHELL: &str = if cfg!(windows) {
 
 struct Tem {
     focus: FocusHandle,
+    app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     remote: Option<remote::Remote>,
     files_open: bool,
@@ -55,7 +56,7 @@ impl Tem {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let grid = explorer::Layout::new(window.viewport_size(), false).grid;
+        let grid = explorer::Layout::new(window.viewport_size(), false, frame::height(window)).grid;
         let (session, status) = match Session::spawn(grid.cols, grid.rows) {
             Ok((session, events)) => {
                 cx.spawn(async move |view, cx| {
@@ -93,6 +94,7 @@ impl Tem {
 
         Self {
             focus,
+            app_icon: frame::app_icon(cx),
             host_dialog: None,
             remote: None,
             files_open: false,
@@ -235,10 +237,6 @@ impl Render for Tem {
         } else {
             self.grid
         };
-        let status = self
-            .remote
-            .as_ref()
-            .map_or_else(|| self.status.clone(), remote::Remote::status);
         let focus = self.focus.clone();
         let view = cx.entity();
         let terminal = canvas(
@@ -258,9 +256,10 @@ impl Render for Tem {
             },
         );
 
-        div()
+        let body = div()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
             .bg(rgb(BACKGROUND))
@@ -283,7 +282,7 @@ impl Render for Tem {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .when(layout.tab, |d| d.child(self.terminal_tab(&status)))
+                            .when(layout.tab, |d| d.child(self.terminal_tab()))
                             .child(
                                 div()
                                     .flex_1()
@@ -300,88 +299,10 @@ impl Render for Tem {
                     )
                     .when(layout.overlay, |d| d.child(self.file_panel(&layout, cx))),
             )
-            .child(
-                div()
-                    .h(px(STATUS_HEIGHT))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(PADDING))
-                    .bg(rgb(0x1f1f1f))
-                    .border_t_1()
-                    .border_color(rgb(0x303030))
-                    .text_color(rgb(0xcccccc))
-                    .text_size(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap_2()
-                            .when(!layout.rail, |d| {
-                                d.child(
-                                    div()
-                                        .id("narrow-files")
-                                        .cursor_pointer()
-                                        .flex_none()
-                                        .text_color(rgb(0x75beff))
-                                        .on_click(
-                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
-                                        )
-                                        .child(if self.files_open { "收起" } else { "文件" }),
-                                )
-                            })
-                            .when(layout.rail, |d| {
-                                d.child(
-                                    div()
-                                        .text_color(rgb(if self.interactive() {
-                                            0x75beff
-                                        } else {
-                                            0xe7b777
-                                        }))
-                                        .child(">_"),
-                                )
-                            })
-                            .child(div().truncate().child(status)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap_2()
-                            .items_center()
-                            .when(
-                                !self.remote.as_ref().is_some_and(remote::Remote::ended),
-                                |bar| {
-                                    bar.child(
-                                        div()
-                                            .id("ssh-host")
-                                            .cursor_pointer()
-                                            .px_2()
-                                            .text_color(rgb(0x75beff))
-                                            .hover(|style| style.bg(rgb(0x363636)))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                if this.remote.is_some() {
-                                                    this.return_local(window, cx)
-                                                } else {
-                                                    this.open_host_dialog(window, cx)
-                                                }
-                                            }))
-                                            .child(if self.remote.is_some() {
-                                                "断开"
-                                            } else {
-                                                "SSH"
-                                            }),
-                                    )
-                                },
-                            )
-                            .child(format!("{} × {}", grid.cols, grid.rows))
-                            .when(grid.cols >= 42, |bar| bar.child("UTF-8")),
-                    ),
-            )
+            .child(self.status_bar(&layout, grid, cx))
             .children(self.disconnect_notice(layout.queue_height, cx))
-            .children(self.host_dialog.clone())
+            .children(self.host_dialog.clone());
+        self.frame(body, window, cx)
     }
 }
 
@@ -390,17 +311,9 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
-            let window = cx.open_window(
-                WindowOptions {
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("TEM".into()),
-                        ..Default::default()
-                    }),
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| Tem::new(window, cx)),
-            );
+            let window = cx.open_window(frame::options("TEM", bounds), |window, cx| {
+                cx.new(|cx| Tem::new(window, cx))
+            });
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {
                     eprintln!("Failed to open TEM: {error:#}");
