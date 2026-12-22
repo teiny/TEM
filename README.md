@@ -28,7 +28,25 @@ same window. You can keep typing in the shell while files transfer.
 | SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
 | Interface language | Switch between English and Simplified Chinese in the status bar. TEM remembers the language on this device. |
 
-Windows is the first release target. CI builds the preview on Windows, macOS and Linux.
+Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
+
+## Windows installer
+
+The preview targets Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11.
+Run `TEM-0.1.0-x64.msi` to install for the current user, then open **TEM** from Start.
+The installer is unsigned. Check the package source and SHA-256 before running it.
+The installed app does not need Rust. Uninstall from **Settings → Apps → Installed apps**.
+Your bookmarks, trusted host keys and language preference remain in `%LOCALAPPDATA%\TEM`.
+
+To build the MSI from source, install the Windows build tools below and run these commands
+in PowerShell at the repository root. The installer and third-party notices go to `target/installer`.
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --release --locked
+./packaging/windows/notices.ps1
+./packaging/windows/build-msi.ps1
+```
 
 ## Build and run
 
@@ -202,7 +220,7 @@ errors and channel restrictions without requiring an external server.
 On a Windows desktop, use the following command to check PowerShell and GPUI.
 
 ```sh
-cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1
+cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --skip installed_desktop_round_trip --test-threads=1
 ```
 
 For the full-screen editor test, install Vim on PATH or set `TEM_TEST_VIM`

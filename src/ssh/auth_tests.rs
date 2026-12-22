@@ -1,4 +1,6 @@
 //! Loopback-only SSH authentication, echo, and synthetic SFTP directories.
+#[cfg(windows)]
+mod installed;
 mod sftp;
 #[cfg(windows)]
 pub(crate) mod tabs;

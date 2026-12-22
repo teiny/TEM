@@ -27,7 +27,24 @@ TEM 是一个用 Rust 和 [GPUI](https://gpui.rs/) 开发的开源桌面终端�
 | SFTP 传输 | 批量上传或下载普通文件，逐个查看进度，取消剩余任务。遇到同名文件可逐个确认覆盖，传输中断后可核实结果或单独重试失败项。 |
 | 界面语言 | 在状态栏切换简体中文和英文，TEM 会在本机记住选择。 |
 
-首版优先面向 Windows。持续集成（CI）会在 Windows、macOS 和 Linux 上构建预览版。
+首版优先提供 Windows 安装包。持续集成（CI）会在 Windows、macOS 和 Linux 上构建预览版。
+
+## Windows 安装包
+
+预览版的最低支持环境为 Windows 11 x64、Windows PowerShell 5.1 和 Direct3D 11。
+运行 `TEM-0.1.0-x64.msi` 为当前用户安装，然后从开始菜单打开 **TEM**。
+安装包尚未签名，运行前请核对来源和 SHA-256。运行 TEM 无需安装 Rust。
+如需卸载，打开 **设置 → 应用 → 已安装的应用**。卸载后，书签、信任的主机公钥和语言偏好仍保留在 `%LOCALAPPDATA%\TEM`。
+
+从源码构建 MSI 时，请先安装下文所列的 Windows 构建工具，再在仓库根目录通过 PowerShell 执行以下命令。
+安装包与第三方许可清单会生成在 `target/installer`。
+
+```powershell
+cargo fetch --locked --target x86_64-pc-windows-msvc
+cargo build --release --locked
+./packaging/windows/notices.ps1
+./packaging/windows/build-msi.ps1
+```
 
 ## 构建与运行
 
@@ -163,7 +180,7 @@ TEM 先将内容写入目标目录中的临时文件。最终改名前取消或�
 在 Windows 桌面环境中，执行以下命令验证 PowerShell 和 GPUI 交互。
 
 ```sh
-cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1
+cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --skip installed_desktop_round_trip --test-threads=1
 ```
 
 要测试全屏编辑器，请将 Vim 加入 PATH，或将 `TEM_TEST_VIM` 设为 Vim 可执行文件的路径，然后执行以下命令。

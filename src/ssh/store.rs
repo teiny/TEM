@@ -28,7 +28,7 @@ impl HostStore {
         Self { dir }
     }
 
-    fn path(&self, endpoint: &Endpoint) -> PathBuf {
+    pub(super) fn path(&self, endpoint: &Endpoint) -> PathBuf {
         let mut name = String::with_capacity(68);
         for byte in Sha256::digest(endpoint.to_string().as_bytes()) {
             write!(name, "{byte:02x}").unwrap();
