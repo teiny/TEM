@@ -19,7 +19,8 @@ enum State {
 pub(crate) struct Remote {
     pub target: LoginTarget,
     pub screen: Screen,
-    shell: RemoteShell,
+    pub shell: RemoteShell,
+    pub files: crate::explorer::Pane,
     state: State,
     grid: GridSize,
     // Replacing the remote drops the receiver and all pending callbacks with it.
@@ -65,6 +66,7 @@ impl Remote {
             ShellEvent::Closed(reason) => {
                 self.screen.finish_sync();
                 self.state = State::Ended(reason);
+                self.files = Default::default();
             }
         }
     }
@@ -130,6 +132,7 @@ impl Tem {
                     let Some(remote) = this.remote.as_mut() else {
                         return false;
                     };
+                    let was_active = remote.active();
                     for event in std::iter::once(first)
                         .chain(std::iter::from_fn(|| events.try_recv().ok()).take(15))
                     {
@@ -140,8 +143,12 @@ impl Tem {
                         }
                     }
                     remote.schedule_flush(cx);
+                    let running = !remote.ended();
+                    if !was_active && remote.active() {
+                        this.remote_ready(cx);
+                    }
                     cx.notify();
-                    !remote.ended()
+                    running
                 });
                 if !matches!(running, Ok(true)) {
                     break;
@@ -155,6 +162,7 @@ impl Tem {
             target,
             screen: Screen::new(grid),
             shell,
+            files: Default::default(),
             state: State::Opening,
             grid,
             _pump: pump,

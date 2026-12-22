@@ -1,0 +1,436 @@
+use super::{
+    Pane, Side,
+    icons::{Icon, icon},
+};
+use crate::{
+    PADDING, SHELL, STATUS_HEIGHT, Tem,
+    screen::{BACKGROUND, GridSize},
+};
+use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, px, rgb, uniform_list};
+
+const RAIL: f32 = 46.;
+const PANEL: f32 = 280.;
+const TAB: f32 = 35.;
+const BORDER: u32 = 0x303031;
+const MUTED: u32 = 0x9d9d9d;
+const ACCENT: u32 = 0x3794ff;
+
+pub(crate) struct Layout {
+    pub rail: bool,
+    pub overlay: bool,
+    pub tab: bool,
+    pub grid: GridSize,
+}
+
+impl Layout {
+    pub fn new(size: Size<Pixels>, open: bool) -> Self {
+        let rail = size.width >= px(460.);
+        let tab = rail && size.height >= px(300.);
+        let overlay = open && size.width < px(700.);
+        let mut width = size.width - px(2. * PADDING);
+        if rail {
+            width -= px(RAIL);
+        }
+        if open && !overlay {
+            width -= px(PANEL);
+        }
+        let height = size.height - px(2. * PADDING + STATUS_HEIGHT + if tab { TAB } else { 0. });
+        Self {
+            rail,
+            tab,
+            overlay,
+            grid: GridSize::fit(width, height),
+        }
+    }
+}
+
+struct Hint(String);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .max_w(px(450.))
+            .rounded_sm()
+            .shadow_md()
+            .bg(rgb(0x252526))
+            .border_1()
+            .border_color(rgb(0x454545))
+            .text_size(px(12.))
+            .text_color(rgb(0xeeeeee))
+            .child(self.0.clone())
+    }
+}
+
+fn button(id: &'static str, kind: Icon, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(23.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|s| s.bg(rgb(0x353535)))
+        .tooltip(move |_, cx| cx.new(|_| Hint(label.to_owned())).into())
+        .child(icon(kind, 16., 0xcccccc))
+}
+
+fn activity(id: &'static str, kind: Icon, label: &'static str, active: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(RAIL))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .border_l_2()
+        .border_color(rgb(if active { ACCENT } else { 0x181818 }))
+        .when(!active, |d| d.opacity(0.65).hover(|s| s.opacity(1.)))
+        .tooltip(move |_, cx| cx.new(|_| Hint(label.to_owned())).into())
+        .child(icon(kind, 24., 0xf0f0f0))
+}
+
+fn size_label(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut size = bytes as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB", "PB", "EB"] {
+        if size < 1024. {
+            break;
+        }
+        size /= 1024.;
+        unit = next;
+    }
+    format!("{size:.1} {unit}")
+}
+
+fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
+    let entries = pane.entries.clone();
+    let selected = pane.selected;
+    let view = cx.weak_entity();
+    uniform_list("entries", entries.len(), move |range, _, _| {
+        range
+            .map(|index| {
+                let entry = &entries[index];
+                let (kind, color) = if entry.symlink {
+                    (Icon::Link, 0x75beff)
+                } else if entry.directory {
+                    (Icon::Folder, 0xe8b66a)
+                } else {
+                    (Icon::File, 0x9cdcfe)
+                };
+                let view = view.clone();
+                let label = entry.name.clone();
+                div()
+                    .id(("file", index))
+                    .h(px(24.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(18.))
+                    .pr_3()
+                    .gap_2()
+                    .cursor_pointer()
+                    .when(selected == Some(index), |d| d.bg(rgb(0x04395e)))
+                    .hover(|s| s.bg(rgb(0x2a2d2e)))
+                    .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |tem, cx| tem.activate_entry(side, index, cx));
+                    })
+                    .child(icon(kind, 16., color))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .text_ellipsis_middle()
+                            .child(entry.name.clone()),
+                    )
+                    .when_some(
+                        entry.size.filter(|_| !entry.directory && !entry.symlink),
+                        |d, size| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(MUTED))
+                                    .text_size(px(11.))
+                                    .child(size_label(size)),
+                            )
+                        },
+                    )
+            })
+            .collect()
+    })
+    .track_scroll(&pane.scroll)
+    .flex_1()
+    .min_h_0()
+    .w_full()
+}
+
+fn note(text: &'static str) -> Div {
+    div().px_4().py_2().text_color(rgb(MUTED)).child(text)
+}
+
+fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
+    let local = side == Side::Local;
+    let mut header = div()
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .pr_1()
+        .child(
+            div()
+                .id("section")
+                .h_full()
+                .pl_1()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .on_click(cx.listener(move |tem, _, _, cx| {
+                    let Some(pane) = tem.pane_mut(side) else {
+                        return;
+                    };
+                    pane.folded = !pane.folded;
+                    if !pane.folded && pane.pending.is_none() {
+                        tem.refresh_files(side, cx);
+                    }
+                    cx.notify();
+                }))
+                .child(icon(
+                    if pane.folded { Icon::Right } else { Icon::Down },
+                    14.,
+                    0xcccccc,
+                ))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(if local { "本地" } else { "远程 · SFTP" }),
+                )
+                .when(pane.error.is_none() && pane.pending.is_none(), |d| {
+                    d.child(
+                        div()
+                            .ml_1()
+                            .text_color(rgb(MUTED))
+                            .text_size(px(11.))
+                            .child(pane.entries.len().to_string()),
+                    )
+                }),
+        );
+    let panel = div()
+        .id(("pane", side as usize))
+        .border_t_1()
+        .border_color(rgb(BORDER))
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .overflow_hidden();
+    if pane.folded {
+        return panel.flex_none().child(header);
+    }
+    if local {
+        header = header.child(
+            button("choose", Icon::Open, "选择本地目录")
+                .on_click(cx.listener(|tem, _, _, cx| tem.choose_directory(cx))),
+        );
+    }
+    let path = pane.path.as_ref();
+    if path.and_then(|p| p.parent()).is_some() {
+        header = header.child(
+            button("up", Icon::Up, "上级目录")
+                .on_click(cx.listener(move |tem, _, _, cx| tem.parent_directory(side, cx))),
+        );
+    }
+    header = header.child(
+        button("refresh", Icon::Refresh, "刷新目录")
+            .on_click(cx.listener(move |tem, _, _, cx| tem.refresh_files(side, cx))),
+    );
+    let panel = panel
+        .flex_1()
+        .child(header)
+        .when_some(path, |d, p| {
+            let full = p.label();
+            d.child(
+                div()
+                    .id("path")
+                    .px_3()
+                    .h(px(23.))
+                    .flex_none()
+                    .text_color(rgb(MUTED))
+                    .text_size(px(12.))
+                    .truncate()
+                    .text_ellipsis_start()
+                    .child(full.clone())
+                    .tooltip(move |_, cx| cx.new(|_| Hint(full.clone())).into()),
+            )
+        })
+        .when(pane.skipped != 0, |d| {
+            d.child(
+                div()
+                    .px_3()
+                    .text_color(rgb(0xe7b777))
+                    .text_size(px(12.))
+                    .child(format!("已略过 {} 个无效文件名", pane.skipped)),
+            )
+        });
+    if pane.pending.is_some() {
+        panel.child(note("正在读取目录…"))
+    } else if let Some(error) = pane.error {
+        panel.child(note(error).text_color(rgb(0xe7b777)))
+    } else if pane.entries.is_empty() {
+        panel.child(note("空目录"))
+    } else {
+        panel.child(rows(pane, side, cx))
+    }
+}
+
+impl Tem {
+    pub(crate) fn layout(&self, window: &Window) -> Layout {
+        Layout::new(window.viewport_size(), self.files_open)
+    }
+
+    pub(crate) fn activity_bar(&self, cx: &Context<Self>) -> Div {
+        div()
+            .w(px(RAIL))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                activity(
+                    "files",
+                    Icon::Files,
+                    "资源管理器  Ctrl+Shift+E",
+                    self.files_open,
+                )
+                .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
+            )
+            .child(
+                activity("terminal", Icon::Terminal, "返回终端", !self.files_open).on_click(
+                    cx.listener(|tem, _, w, cx| {
+                        if tem.files_open {
+                            tem.toggle_files(w, cx);
+                        } else {
+                            w.focus(&tem.focus, cx);
+                        }
+                    }),
+                ),
+            )
+    }
+
+    pub(crate) fn terminal_tab(&self, status: &str) -> Div {
+        let name = if self.remote.is_some() { status } else { SHELL };
+        div()
+            .h(px(TAB))
+            .flex_none()
+            .bg(rgb(0x131313))
+            .flex()
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .px_3()
+                    .bg(rgb(BACKGROUND))
+                    .border_t_1()
+                    .border_color(rgb(ACCENT))
+                    .text_color(rgb(0xeeeeee))
+                    .text_size(px(13.))
+                    .child(icon(Icon::Terminal, 16., 0x75beff))
+                    .child(div().truncate().child(name.to_owned())),
+            )
+    }
+
+    pub(crate) fn file_panel(&self, layout: &Layout, cx: &Context<Self>) -> Div {
+        let remote = match self.remote.as_ref() {
+            Some(remote) if remote.active() => {
+                section(Side::Remote, &remote.files, cx).into_any_element()
+            }
+            remote => div()
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(BORDER))
+                .px_4()
+                .py_3()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("远程 · SFTP"),
+                )
+                .when(remote.is_none_or(|r| r.ended()), |d| {
+                    d.child(
+                        div()
+                            .id("connect")
+                            .mt_2()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .py_1()
+                            .bg(rgb(0x0e639c))
+                            .rounded_sm()
+                            .hover(|s| s.bg(rgb(0x1177bb)))
+                            .cursor_pointer()
+                            .text_color(rgb(0xffffff))
+                            .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+                            .child(if remote.is_some() {
+                                "重新连接 SSH"
+                            } else {
+                                "连接 SSH"
+                            }),
+                    )
+                })
+                .when(remote.is_some_and(|r| !r.ended()), |d| {
+                    d.child(note("正在打开 SSH…"))
+                })
+                .into_any_element(),
+        };
+        div()
+            .w(px(PANEL))
+            .max_w_full()
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(layout.overlay, |d| {
+                d.absolute()
+                    .top_0()
+                    .left(px(if layout.rail { RAIL } else { 0. }))
+                    .occlude()
+                    .shadow_lg()
+            })
+            .bg(rgb(0x1e1e1e))
+            .text_size(px(13.))
+            .text_color(rgb(0xcccccc))
+            .border_r_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .h(px(TAB))
+                    .flex_none()
+                    .pl_4()
+                    .pr_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(12.))
+                    .child("资源管理器")
+                    .child(
+                        button("close-files", Icon::Close, "收起侧栏  Ctrl+Shift+E")
+                            .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
+                    ),
+            )
+            .child(section(Side::Local, &self.local_files, cx))
+            .child(remote)
+    }
+}

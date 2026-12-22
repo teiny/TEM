@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod explorer;
 mod host_dialog;
 mod input;
 mod pty;
@@ -38,6 +39,8 @@ struct Tem {
     focus: FocusHandle,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     remote: Option<remote::Remote>,
+    files_open: bool,
+    local_files: explorer::Pane,
     session: Option<Session>,
     status: String,
     screen: Screen,
@@ -52,7 +55,7 @@ impl Tem {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let grid = Self::grid_size(window);
+        let grid = explorer::Layout::new(window.viewport_size(), false).grid;
         let (session, status) = match Session::spawn(grid.cols, grid.rows) {
             Ok((session, events)) => {
                 cx.spawn(async move |view, cx| {
@@ -92,6 +95,8 @@ impl Tem {
             focus,
             host_dialog: None,
             remote: None,
+            files_open: false,
+            local_files: Default::default(),
             session,
             status,
             grid,
@@ -101,14 +106,6 @@ impl Tem {
             scroll_rows: 0.,
             sync_timer: None,
         }
-    }
-
-    fn grid_size(window: &Window) -> GridSize {
-        let viewport = window.viewport_size();
-        GridSize::fit(
-            viewport.width - px(2. * PADDING),
-            viewport.height - px(2. * PADDING + STATUS_HEIGHT),
-        )
     }
 
     // A program may exit without ending a synchronized update. Flush pending
@@ -180,6 +177,10 @@ impl Tem {
     }
 
     fn select(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout(window).overlay {
+            self.toggle_files(window, cx);
+            return;
+        }
         window.focus(&self.focus, cx);
         let (cell, side) = self
             .active_screen()
@@ -217,7 +218,8 @@ impl Tem {
 
 impl Render for Tem {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let grid = Self::grid_size(window);
+        let layout = self.layout(window);
+        let grid = layout.grid;
         if self.screen.resize(grid) {
             self.grid = grid;
             if let Some(session) = &self.session {
@@ -248,7 +250,7 @@ impl Render for Tem {
                     this.active_screen().paint(
                         bounds,
                         &this.composition,
-                        this.interactive(),
+                        this.interactive() && !layout.overlay,
                         window,
                         cx,
                     );
@@ -266,15 +268,36 @@ impl Render for Tem {
             .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()
+                    .relative()
+                    .flex()
                     .flex_1()
                     .min_h_0()
-                    .p(px(PADDING))
                     .overflow_hidden()
-                    .cursor(CursorStyle::IBeam)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::select))
-                    .on_mouse_move(cx.listener(Self::drag))
-                    .on_scroll(cx.listener(Self::scroll))
-                    .child(terminal.size_full()),
+                    .when(layout.rail, |d| d.child(self.activity_bar(cx)))
+                    .when(self.files_open && !layout.overlay, |d| {
+                        d.child(self.file_panel(&layout, cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .when(layout.tab, |d| d.child(self.terminal_tab(&status)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .p(px(PADDING))
+                                    .overflow_hidden()
+                                    .cursor(CursorStyle::IBeam)
+                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::select))
+                                    .on_mouse_move(cx.listener(Self::drag))
+                                    .on_scroll(cx.listener(Self::scroll))
+                                    .child(terminal.size_full()),
+                            ),
+                    )
+                    .when(layout.overlay, |d| d.child(self.file_panel(&layout, cx))),
             )
             .child(
                 div()
@@ -284,7 +307,7 @@ impl Render for Tem {
                     .items_center()
                     .justify_between()
                     .px(px(PADDING))
-                    .bg(rgb(0x222222))
+                    .bg(rgb(0x1f1f1f))
                     .border_t_1()
                     .border_color(rgb(0x303030))
                     .text_color(rgb(0xcccccc))
@@ -295,15 +318,30 @@ impl Render for Tem {
                             .min_w_0()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_color(rgb(if self.interactive() {
-                                        0x75beff
-                                    } else {
-                                        0xe7b777
-                                    }))
-                                    .child(">_"),
-                            )
+                            .when(!layout.rail, |d| {
+                                d.child(
+                                    div()
+                                        .id("narrow-files")
+                                        .cursor_pointer()
+                                        .flex_none()
+                                        .text_color(rgb(0x75beff))
+                                        .on_click(
+                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
+                                        )
+                                        .child(if self.files_open { "收起" } else { "文件" }),
+                                )
+                            })
+                            .when(layout.rail, |d| {
+                                d.child(
+                                    div()
+                                        .text_color(rgb(if self.interactive() {
+                                            0x75beff
+                                        } else {
+                                            0xe7b777
+                                        }))
+                                        .child(">_"),
+                                )
+                            })
                             .child(div().truncate().child(status)),
                     )
                     .child(

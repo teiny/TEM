@@ -5,7 +5,7 @@ use async_channel::{Receiver, Sender, bounded};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, client};
 use tokio::{sync::watch, time::timeout};
 
-use super::HostCheck;
+use super::{FileError, HostCheck, RemoteListing, files};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellEnd {
@@ -26,6 +26,7 @@ pub(crate) struct RemoteShell {
     input: Sender<Vec<u8>>,
     size: watch::Sender<(u16, u16)>,
     cancel: Sender<()>,
+    files: Sender<files::Request>,
 }
 
 impl RemoteShell {
@@ -40,6 +41,21 @@ impl RemoteShell {
     pub fn resize(&self, cols: u16, rows: u16) {
         self.size.send_replace((cols, rows));
     }
+
+    pub fn list(
+        &self,
+        path: String,
+    ) -> Result<Receiver<Result<RemoteListing, FileError>>, FileError> {
+        let (reply, result) = bounded(1);
+        self.files
+            .force_send(files::Request::List { path, reply })
+            .map_err(|_| FileError::Disconnected)?;
+        Ok(result)
+    }
+
+    pub fn close_files(&self) {
+        let _ = self.files.force_send(files::Request::Close);
+    }
 }
 
 pub(super) struct ShellRequest {
@@ -47,6 +63,7 @@ pub(super) struct ShellRequest {
     size: watch::Receiver<(u16, u16)>,
     cancelled: Receiver<()>,
     events: Sender<ShellEvent>,
+    files: Receiver<files::Request>,
 }
 
 impl ShellRequest {
@@ -55,11 +72,13 @@ impl ShellRequest {
         let (size, sizes) = watch::channel((cols, rows));
         let (cancel, cancelled) = bounded(1);
         let (events, output) = bounded(64);
+        let (files, requests) = bounded(1);
         (
             RemoteShell {
                 input,
                 size,
                 cancel,
+                files,
             },
             output,
             Self {
@@ -67,6 +86,7 @@ impl ShellRequest {
                 size: sizes,
                 cancelled,
                 events,
+                files: requests,
             },
         )
     }
@@ -126,6 +146,7 @@ impl ShellRequest {
             end = &mut output => return end,
             _ = input => {},
             _ = resize => {},
+            _ = files::serve(connection, &self.files) => {},
         }
         // A send can fail after the peer closed the channel but before the
         // reader delivered the queued final data and exit status to the UI.

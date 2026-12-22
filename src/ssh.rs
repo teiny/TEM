@@ -2,6 +2,7 @@
 mod auth;
 #[cfg(test)]
 pub(crate) mod auth_tests;
+mod files;
 mod shell;
 mod store;
 #[cfg(test)]
@@ -20,6 +21,7 @@ use russh::{
 use tokio::{net::TcpStream, sync::oneshot, time::timeout};
 
 pub(crate) use auth::{Credentials, Login, LoginAttempt};
+pub(crate) use files::{FileError, RemoteListing};
 pub(crate) use shell::{RemoteShell, ShellEnd, ShellEvent};
 pub(crate) use store::HostStore;
 

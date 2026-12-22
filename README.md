@@ -5,7 +5,7 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 The preview starts a local terminal with Windows PowerShell on Windows and the
 default shell on macOS and Linux. Windows is the first release target. CI builds
 all three platforms. The preview supports interactive SSH sessions with
-host verification and password or private key authentication.
+host verification, password or private key authentication and SFTP browsing.
 
 ## Build and run
 
@@ -80,13 +80,32 @@ or **重新连接** (`Ctrl+Shift+H`) to authenticate again. Reconnecting checks
 the host key and starts a new session with an empty terminal. TEM never
 replays commands from the previous session.
 
+## Browse local and remote files
+
+Click the files icon on the left or press `Ctrl+Shift+E` to toggle the
+Explorer. In a narrow window, choose **文件** in the status bar. Press
+`Esc` to dismiss the narrow overlay before typing into the terminal.
+
+The upper section starts in your home directory. Use the open-folder button
+to choose another local folder or drive. The lower section shows the SFTP
+working directory after SSH login. Click a directory to enter it, the up
+arrow to visit its parent, or the circular arrow to refresh. Click either
+section heading to collapse it. This preview supports read-only browsing.
+
+The panel uses a separate SFTP channel on the current SSH connection.
+If the server rejects SFTP, limits additional channels or denies access to
+a directory, the error appears in the panel and the shell stays available.
+Closing the panel releases the file channel. Reconnecting starts a fresh
+remote listing. TEM skips invalid UTF-8 names and unsafe path components
+and shows how many were skipped.
+
 ## Tests
 
 Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. Host
 verification and authentication tests use a loopback listener, ephemeral
-keys, generated credentials and a temporary store. The SSH/SFTP concurrency
-test runs in memory with an echo-only shell.
-Neither test setup requires credentials or an external server.
+keys, generated credentials and a temporary store. An in-memory SFTP tree
+and an echo shell exercise concurrent directory reads, permission errors
+and channel restrictions without requiring an external server.
 
 On a Windows desktop, run the PowerShell and GPUI checks with
 `cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1`.

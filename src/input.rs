@@ -81,7 +81,7 @@ impl EntityInputHandler for Tem {
         cx: &mut Context<Self>,
     ) {
         self.unmark_text(window, cx);
-        if !text.is_empty() {
+        if !text.is_empty() && !self.layout(window).overlay {
             self.send(text.as_bytes());
         }
     }
@@ -94,7 +94,7 @@ impl EntityInputHandler for Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.host_dialog.is_some() || !self.interactive() {
+        if self.host_dialog.is_some() || !self.interactive() || self.layout(window).overlay {
             return;
         }
         self.composition.update(text, selection);
@@ -239,6 +239,20 @@ impl Tem {
             && stroke.key.eq_ignore_ascii_case("h")
         {
             self.open_host_dialog(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let files_key = stroke.modifiers.control
+            && stroke.modifiers.shift
+            && !stroke.modifiers.alt
+            && !stroke.modifiers.platform
+            && stroke.key.eq_ignore_ascii_case("e");
+        // Never send commands behind an overlay. Escape still goes to Vim when docked.
+        let overlay = self.layout(window).overlay;
+        if files_key || overlay {
+            if (files_key || stroke.key == "escape") && !event.is_held {
+                self.toggle_files(window, cx);
+            }
             cx.stop_propagation();
             return;
         }

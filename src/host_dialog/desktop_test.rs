@@ -103,10 +103,11 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         panic!("missing remote marker {marker}");
     };
     wait_remote(cx, "SESSION-1").await;
+    crate::explorer::desktop_test::exercise(handle, cx, dir.path()).await;
     let initial = handle
         .update(cx, |tem, window, cx| {
             assert!(tem.host_dialog.is_none() && tem.focus.is_focused(window));
-            let initial = Tem::grid_size(window);
+            let initial = tem.layout(window).grid;
             tem.replace_text_in_range(None, "第一会话", window, cx);
             window.resize(gpui::size(px(780.), px(520.)));
             initial
@@ -114,13 +115,15 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         .unwrap();
     wait_remote(cx, "第一会话").await;
     let dimensions = handle
-        .update(cx, |_, w, _| {
-            let grid = Tem::grid_size(w);
+        .update(cx, |tem, w, _| {
+            let grid = tem.layout(w).grid;
             assert_ne!(grid, initial);
             format!("SIZE-{}x{}", grid.cols, grid.rows)
         })
         .unwrap();
     wait_remote(cx, &dimensions).await;
+    press(cx, "ctrl-shift-e");
+    crate::explorer::desktop_test::check_remote(handle, cx, "/受限").await;
     press(cx, "ctrl-d");
     for _ in 0..60 {
         frame().await;
@@ -153,6 +156,9 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     });
     press(cx, "enter");
     wait_remote(cx, "SESSION-2").await;
+    // Reconnection must not reuse the inaccessible path from the old session.
+    crate::explorer::desktop_test::check_remote(handle, cx, "/").await;
+    press(cx, "ctrl-shift-e");
     handle
         .update(cx, |tem, w, cx| {
             let page = visible(tem);

@@ -1,10 +1,13 @@
-//! Real SSH authentication with a loopback-only echo service. Never runs commands.
+//! Loopback-only SSH authentication, echo, and synthetic SFTP directories.
+mod sftp;
+
 use super::*;
 use russh::{
-    Channel, ChannelId, Pty,
+    Channel, ChannelId, ChannelOpenFailure, Pty,
     keys::{Algorithm, PrivateKey, ssh_key::LineEnding},
     server::{self, Auth, PublicKeyOffer, VerifiedPublicKey},
 };
+use sftp::Service;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::net::TcpListener;
 use zeroize::Zeroizing;
@@ -32,20 +35,42 @@ struct Account {
     password: Zeroizing<String>,
     public_key: PublicKey,
     contacted: Arc<AtomicBool>,
-    terminal: Terminal,
-    size: Option<(u32, u32)>,
 }
 
-impl server::Handler for Account {
+struct Connection {
+    account: Account,
+    terminal: Terminal,
+    size: Option<(u32, u32)>,
+    shell: Option<ChannelId>,
+    pending: Option<Channel<server::Msg>>,
+    files: Service,
+}
+
+impl Account {
+    fn connection(&self, terminal: Terminal, files: Service) -> Connection {
+        Connection {
+            account: self.clone(),
+            terminal,
+            size: None,
+            shell: None,
+            pending: None,
+            files,
+        }
+    }
+}
+
+impl server::Handler for Connection {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        self.contacted.store(true, Ordering::SeqCst);
-        Ok(if user == USER && password == self.password.as_str() {
-            Auth::Accept
-        } else {
-            Auth::reject()
-        })
+        self.account.contacted.store(true, Ordering::SeqCst);
+        Ok(
+            if user == USER && password == self.account.password.as_str() {
+                Auth::Accept
+            } else {
+                Auth::reject()
+            },
+        )
     }
 
     async fn auth_publickey_offered(
@@ -53,7 +78,7 @@ impl server::Handler for Account {
         _: &str,
         _: PublicKeyOffer<'_>,
     ) -> Result<Auth, Self::Error> {
-        self.contacted.store(true, Ordering::SeqCst);
+        self.account.contacted.store(true, Ordering::SeqCst);
         Ok(Auth::Accept)
     }
 
@@ -62,9 +87,9 @@ impl server::Handler for Account {
         user: &str,
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
-        self.contacted.store(true, Ordering::SeqCst);
+        self.account.contacted.store(true, Ordering::SeqCst);
         Ok(
-            if user == USER && key.public_key.key_data() == self.public_key.key_data() {
+            if user == USER && key.public_key.key_data() == self.account.public_key.key_data() {
                 Auth::Accept
             } else {
                 Auth::reject()
@@ -74,11 +99,16 @@ impl server::Handler for Account {
 
     async fn channel_open_session(
         &mut self,
-        _: Channel<server::Msg>,
+        channel: Channel<server::Msg>,
         reply: server::ChannelOpenHandle,
         _: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        if !matches!(self.terminal, Terminal::Disabled) {
+        if self.shell.is_some() && matches!(self.files, Service::SingleChannel) {
+            reply.reject(ChannelOpenFailure::ResourceShortage).await;
+        } else if !matches!(self.terminal, Terminal::Disabled) {
+            if self.shell.is_some() {
+                self.pending = Some(channel);
+            }
             reply.accept().await;
         }
         Ok(())
@@ -114,8 +144,25 @@ impl server::Handler for Account {
         let (Terminal::Echo(number), Some((cols, rows))) = (self.terminal, self.size) else {
             return session.channel_failure(id);
         };
+        self.shell = Some(id);
         session.channel_success(id)?;
         session.data(id, format!("SESSION-{number}\r\nSIZE-{cols}x{rows}\r\n"))
+    }
+
+    async fn subsystem_request(
+        &mut self,
+        id: ChannelId,
+        name: &str,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let channel = self.pending.take().unwrap();
+        assert_eq!(channel.id(), id);
+        if name != "sftp" || matches!(self.files, Service::Disabled) {
+            return session.channel_failure(id);
+        }
+        session.channel_success(id)?;
+        self.files.serve(channel).await;
+        Ok(())
     }
 
     async fn window_change_request(
@@ -138,6 +185,10 @@ impl server::Handler for Account {
         data: &[u8],
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
+        if self.shell != Some(id) {
+            // russh already routed the bytes to the SFTP stream.
+            return Ok(());
+        }
         if matches!(self.terminal, Terminal::Echo(1)) && data == [4] {
             // Abort the underlying transport without sending EOF or exit-status.
             return Err(russh::Error::Disconnect);
@@ -156,8 +207,6 @@ pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Rece
         password: password.clone(),
         public_key: key().public_key().clone(),
         contacted: Arc::default(),
-        terminal: Terminal::Disabled,
-        size: None,
     };
     let (done, finished) = bounded(1);
     spawn_worker(async move {
@@ -179,9 +228,8 @@ pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Rece
             .enumerate()
             {
                 let (stream, _) = listener.accept().await.unwrap();
-                let mut handler = account.clone();
-                handler.terminal = terminal;
-                handler.contacted.store(false, Ordering::SeqCst);
+                let handler = account.connection(terminal, Service::Browse(None));
+                handler.account.contacted.store(false, Ordering::SeqCst);
                 let (_handle, session) = server::start_stream(config.clone(), stream, handler)
                     .await
                     .unwrap();
@@ -294,8 +342,6 @@ impl Fixture {
                 password: secret(),
                 public_key: authorized.public_key().clone(),
                 contacted: Arc::default(),
-                terminal: Terminal::Disabled,
-                size: None,
             },
             store: HostStore::new(dir.path().join("hosts")),
         }
@@ -305,6 +351,35 @@ impl Fixture {
         self.store
             .save(&self.endpoint, self.host.public_key())
             .unwrap();
+    }
+
+    async fn shell(
+        &self,
+        terminal: Terminal,
+        files: Service,
+    ) -> (
+        RemoteShell,
+        Receiver<ShellEvent>,
+        server::RunningSession<Connection>,
+    ) {
+        let login = Login {
+            username: USER.into(),
+            credentials: Credentials::Password(self.account.password.clone()),
+        };
+        let attempt =
+            LoginAttempt::with_store(self.endpoint.clone(), self.store.clone(), login).unwrap();
+        let (stream, _) = self.listener.accept().await.unwrap();
+        let config = server::Config {
+            keys: vec![self.host.clone()],
+            ..Default::default()
+        };
+        let handler = self.account.connection(terminal, files);
+        let session = server::run_stream(Arc::new(config), stream, handler)
+            .await
+            .unwrap();
+        attempt.events.recv().await.unwrap().unwrap();
+        let (shell, events) = attempt.open_shell(80, 25).unwrap();
+        (shell, events, session)
     }
 
     async fn login(&self, credentials: Credentials) -> Result<(), Failure> {
@@ -327,7 +402,10 @@ impl Fixture {
                 inactivity_timeout: None,
                 ..Default::default()
             };
-            let mut session = server::run_stream(Arc::new(config), stream, self.account.clone())
+            let handler = self
+                .account
+                .connection(Terminal::Disabled, Service::Disabled);
+            let mut session = server::run_stream(Arc::new(config), stream, handler)
                 .await
                 .unwrap();
             let outcome = attempt.events.recv().await.unwrap();
@@ -355,27 +433,11 @@ impl Fixture {
 #[tokio::test]
 async fn refused_pty_or_shell_never_becomes_interactive() {
     let dir = tempfile::tempdir().unwrap();
-    let mut server = Fixture::new(&dir, &key()).await;
+    let server = Fixture::new(&dir, &key()).await;
     server.trust();
     for terminal in [Terminal::DenyPty, Terminal::DenyShell] {
-        server.account.terminal = terminal;
-        let login = Login {
-            username: USER.into(),
-            credentials: Credentials::Password(server.account.password.clone()),
-        };
-        let attempt =
-            LoginAttempt::with_store(server.endpoint.clone(), server.store.clone(), login).unwrap();
         timeout(Duration::from_secs(10), async {
-            let (stream, _) = server.listener.accept().await.unwrap();
-            let config = server::Config {
-                keys: vec![server.host.clone()],
-                ..Default::default()
-            };
-            let session = server::run_stream(Arc::new(config), stream, server.account.clone())
-                .await
-                .unwrap();
-            attempt.events.recv().await.unwrap().unwrap();
-            let (shell, events) = attempt.open_shell(80, 25).unwrap();
+            let (shell, events, session) = server.shell(terminal, Service::Disabled).await;
             assert!(matches!(
                 (terminal, events.recv().await.unwrap()),
                 (Terminal::DenyPty, ShellEvent::Closed(ShellEnd::PtyDenied))

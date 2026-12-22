@@ -1,0 +1,320 @@
+//! Directory browsing belongs to the active connection, independently of shell input.
+#[cfg(all(test, windows))]
+pub(crate) mod desktop_test;
+mod icons;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::{fs, io, path::PathBuf, rc::Rc};
+
+use gpui::{Context, PathPromptOptions, Task, Window};
+
+use crate::{
+    Tem,
+    ssh::{FileError, RemoteListing},
+};
+
+pub(super) use view::Layout;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Location {
+    Local(PathBuf),
+    // Always use server separators, including on Windows clients.
+    Remote(String),
+}
+
+impl Location {
+    fn parent(&self) -> Option<Self> {
+        match self {
+            Self::Local(path) => path.parent().map(|p| Self::Local(p.to_owned())),
+            Self::Remote(path) => {
+                let (parent, _) = path.trim_end_matches('/').rsplit_once('/')?;
+                Some(Self::Remote(if parent.is_empty() {
+                    "/".into()
+                } else {
+                    parent.to_owned()
+                }))
+            }
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Local(path) => path.to_string_lossy().into_owned(),
+            Self::Remote(path) => path.clone(),
+        }
+    }
+}
+
+struct Entry {
+    name: String,
+    directory: bool,
+    symlink: bool,
+    size: Option<u64>,
+    // Keep the original OS path even if its display name is lossy.
+    local_target: Option<PathBuf>,
+}
+
+struct Directory {
+    path: Location,
+    entries: Vec<Entry>,
+    skipped: usize,
+}
+
+fn local_directory(path: PathBuf) -> io::Result<Directory> {
+    let mut entries = Vec::new();
+    for file in fs::read_dir(&path)? {
+        let file = file?;
+        let kind = file.file_type()?;
+        let directory = kind.is_dir();
+        let symlink = kind.is_symlink();
+        entries.push(Entry {
+            name: file.file_name().to_string_lossy().into_owned(),
+            directory,
+            symlink,
+            size: if kind.is_file() {
+                file.metadata().ok().map(|m| m.len())
+            } else {
+                None
+            },
+            local_target: (directory || symlink).then(|| file.path()),
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.directory
+            .cmp(&a.directory)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(Directory {
+        path: Location::Local(path),
+        entries,
+        skipped: 0,
+    })
+}
+
+impl From<RemoteListing> for Directory {
+    fn from(listing: RemoteListing) -> Self {
+        let entries = listing
+            .entries
+            .into_iter()
+            .map(|file| Entry {
+                local_target: None,
+                name: file.name,
+                directory: file.directory,
+                symlink: file.symlink,
+                size: file.size,
+            })
+            .collect();
+        Self {
+            path: Location::Remote(listing.path),
+            entries,
+            skipped: listing.skipped,
+        }
+    }
+}
+
+fn local_message(error: io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => "没有权限读取此目录。",
+        io::ErrorKind::NotFound => "目录不存在，请返回上级。",
+        io::ErrorKind::NotADirectory => "此路径不是目录。",
+        _ => "无法读取目录，请重新选择。",
+    }
+}
+
+fn remote_message(error: FileError) -> &'static str {
+    match error {
+        FileError::ChannelDenied => "服务器限制并发通道。可另开连接使用 SFTP，当前终端仍可用。",
+        FileError::Unsupported => "服务器未启用 SFTP。当前 SSH 终端仍可用。",
+        FileError::PermissionDenied => "没有权限读取此远程目录。",
+        FileError::NotFound => "远程目录不存在，请返回上级。",
+        FileError::NotDirectory => "此远程路径不是目录。",
+        FileError::Disconnected => "SFTP 通道已断开，请刷新重试。",
+        FileError::Timeout => "读取远程目录超时，请刷新重试。",
+        FileError::TooLarge => "远程目录过大，文件列表超过 32 MiB。",
+        FileError::Other => "无法读取远程目录，请刷新重试。",
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Pane {
+    path: Option<Location>,
+    entries: Rc<Vec<Entry>>,
+    scroll: gpui::UniformListScrollHandle,
+    skipped: usize,
+    selected: Option<usize>,
+    folded: bool,
+    error: Option<&'static str>,
+    // Dropping the pane cancels the callback and its SFTP receiver on disconnect.
+    pending: Option<Task<()>>,
+}
+
+impl Tem {
+    fn pane_mut(&mut self, side: Side) -> Option<&mut Pane> {
+        match side {
+            Side::Local => Some(&mut self.local_files),
+            Side::Remote => self.remote.as_mut().map(|remote| &mut remote.files),
+        }
+    }
+
+    fn browse(&mut self, path: Location, cx: &mut Context<Self>) {
+        let side = match &path {
+            Location::Local(_) => Side::Local,
+            Location::Remote(_) => Side::Remote,
+        };
+        let Some(pane) = self.pane_mut(side) else {
+            return;
+        };
+        *pane = Pane {
+            path: Some(path.clone()),
+            ..Default::default()
+        };
+
+        let work = match path {
+            Location::Local(path) => cx
+                .background_executor()
+                .spawn(async move { local_directory(path).map_err(local_message) }),
+            Location::Remote(path) => {
+                let Some(remote) = self.remote.as_ref().filter(|r| r.active()) else {
+                    return;
+                };
+                let request = remote.shell.list(path);
+                cx.background_executor().spawn(async move {
+                    let receiver = request.map_err(remote_message)?;
+                    receiver
+                        .recv()
+                        .await
+                        .unwrap_or(Err(FileError::Disconnected))
+                        .map(Directory::from)
+                        .map_err(remote_message)
+                })
+            }
+        };
+        let task = cx.spawn(async move |view, cx| {
+            let result = work.await;
+            let _ = view.update(cx, |this, cx| {
+                let Some(pane) = this.pane_mut(side) else {
+                    return;
+                };
+                pane.pending = None;
+                match result {
+                    Ok(directory) => {
+                        pane.path = Some(directory.path);
+                        pane.entries = directory.entries.into();
+                        pane.skipped = directory.skipped;
+                    }
+                    Err(message) => pane.error = Some(message),
+                }
+                cx.notify();
+            });
+        });
+        self.pane_mut(side).unwrap().pending = Some(task);
+        cx.notify();
+    }
+
+    fn refresh_files(&mut self, side: Side, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_mut(side) else {
+            return;
+        };
+        if pane.folded {
+            return;
+        }
+        let path = pane.path.clone().unwrap_or_else(|| match side {
+            Side::Local => Location::Local(dirs::home_dir().unwrap_or_else(|| ".".into())),
+            Side::Remote => Location::Remote(".".into()),
+        });
+        self.browse(path, cx);
+    }
+
+    pub(super) fn remote_ready(&mut self, cx: &mut Context<Self>) {
+        if self.files_open && self.remote.as_ref().is_some_and(|r| r.active()) {
+            self.refresh_files(Side::Remote, cx);
+        }
+    }
+
+    pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.files_open = !self.files_open;
+        if self.files_open {
+            self.refresh_files(Side::Local, cx);
+            self.remote_ready(cx);
+        } else {
+            self.local_files.pending = None;
+            if let Some(remote) = &mut self.remote {
+                remote.files.pending = None;
+                remote.shell.close_files();
+            }
+        }
+        window.focus(&self.focus, cx);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    fn activate_entry(&mut self, side: Side, index: usize, cx: &mut Context<Self>) {
+        let Some(pane) = self.pane_mut(side) else {
+            return;
+        };
+        let Some(entry) = pane.entries.get(index) else {
+            return;
+        };
+        if !entry.directory && !entry.symlink {
+            pane.selected = Some(index);
+            cx.notify();
+            return;
+        }
+        // Store the common remote prefix only once, even for very large listings.
+        let path = match (&pane.path, &entry.local_target) {
+            (Some(Location::Local(_)), Some(path)) => Location::Local(path.clone()),
+            (Some(Location::Remote(base)), _) => {
+                Location::Remote(format!("{}/{}", base.trim_end_matches('/'), entry.name))
+            }
+            _ => return,
+        };
+        self.browse(path, cx);
+    }
+
+    fn parent_directory(&mut self, side: Side, cx: &mut Context<Self>) {
+        if let Some(path) = self
+            .pane_mut(side)
+            .and_then(|pane| pane.path.as_ref()?.parent())
+        {
+            self.browse(path, cx);
+        }
+    }
+
+    fn choose_directory(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择本地目录".into()),
+        });
+        cx.spawn(async move |view, cx| {
+            let paths = paths.await;
+            let _ = view.update(cx, |this, cx| {
+                if !this.files_open {
+                    return;
+                }
+                match paths {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.browse(Location::Local(path), cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        this.local_files.error = Some("无法打开目录选择器。");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}

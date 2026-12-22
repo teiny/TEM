@@ -1,0 +1,79 @@
+use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
+
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Files,
+    Terminal,
+    Folder,
+    File,
+    Link,
+    Up,
+    Refresh,
+    Close,
+    Right,
+    Down,
+    Open,
+}
+
+pub(super) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let unit = px(size / 24.);
+            let at = |x: u8, y: u8| bounds.origin + point(unit * f32::from(x), unit * f32::from(y));
+            let mut path = PathBuilder::stroke(px((size / 15.).max(1.2)));
+            let mut line = |x, y, points: &[(u8, u8)]| {
+                path.move_to(at(x, y));
+                for &(x, y) in points {
+                    path.line_to(at(x, y));
+                }
+            };
+            match kind {
+                Icon::Files => {
+                    line(6, 17, &[(3, 17), (3, 2), (15, 2), (15, 5)]);
+                    line(8, 7, &[(16, 7), (21, 12), (21, 22), (8, 22), (8, 7)]);
+                    line(16, 7, &[(16, 12), (21, 12)]);
+                }
+                Icon::Terminal => {
+                    line(2, 4, &[(22, 4), (22, 20), (2, 20), (2, 4)]);
+                    line(6, 8, &[(10, 12), (6, 16)]);
+                    line(12, 16, &[(18, 16)]);
+                }
+                Icon::Folder => line(2, 4, &[(9, 4), (12, 7), (22, 7), (22, 20), (2, 20), (2, 4)]),
+                Icon::File => {
+                    line(5, 2, &[(14, 2), (19, 7), (19, 22), (5, 22), (5, 2)]);
+                    line(14, 2, &[(14, 7), (19, 7)]);
+                }
+                Icon::Link => {
+                    line(10, 5, &[(3, 5), (3, 21), (19, 21), (19, 14)]);
+                    line(13, 3, &[(21, 3), (21, 11)]);
+                    line(9, 15, &[(21, 3)]);
+                }
+                Icon::Up => {
+                    line(4, 12, &[(12, 4), (20, 12)]);
+                    line(12, 4, &[(12, 21)]);
+                }
+                Icon::Refresh => {
+                    line(20, 2, &[(20, 9), (13, 9)]);
+                    path.move_to(at(20, 15));
+                    path.arc_to(point(unit * 8.5, unit * 8.5), px(0.), true, true, at(20, 9));
+                }
+                Icon::Close => {
+                    line(5, 5, &[(19, 19)]);
+                    line(19, 5, &[(5, 19)]);
+                }
+                Icon::Right => line(9, 5, &[(16, 12), (9, 19)]),
+                Icon::Down => line(5, 9, &[(12, 16), (19, 9)]),
+                Icon::Open => {
+                    line(2, 20, &[(2, 4), (9, 4), (12, 7), (20, 7), (20, 11)]);
+                    line(2, 20, &[(6, 11), (23, 11), (19, 20), (2, 20)]);
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(size))
+    .flex_none()
+}

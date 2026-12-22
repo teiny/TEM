@@ -307,7 +307,10 @@ impl HostDialog {
                 if !matches!(this.state, State::Authenticating) {
                     return;
                 }
-                let grid = Tem::grid_size(window);
+                let Some(parent) = this.parent.upgrade() else {
+                    return;
+                };
+                let grid = parent.read(cx).layout(window).grid;
                 match status.and_then(|()| attempt.open_shell(grid.cols, grid.rows)) {
                     Ok((shell, events)) => {
                         let _ = this.parent.update(cx, |tem, cx| {
