@@ -20,14 +20,15 @@ pub(crate) enum Credentials {
 }
 
 pub(crate) struct LoginAttempt {
-    // The first event is the login outcome. After success, closing either
-    // side of the channel ends the session.
+    // Dropping the attempt before opening a shell cancels the connection.
     pub events: Receiver<Result<(), Failure>>,
+    open: oneshot::Sender<shell::ShellRequest>,
 }
 
 impl LoginAttempt {
     pub fn with_store(endpoint: Endpoint, store: HostStore, login: Login) -> Result<Self, Failure> {
         let (tx, events) = bounded(1);
+        let (open, mut requested) = oneshot::channel::<shell::ShellRequest>();
         spawn_worker(async move {
             let result = tokio::select! {
                 biased;
@@ -44,18 +45,36 @@ impl LoginAttempt {
                 }
             };
             let _ = tx.try_send(Ok(()));
-            tokio::select! {
-                _ = &mut connection => {}
-                _ = tx.closed() => {
-                    // Give the transport a bounded chance to flush SSH_DISCONNECT.
-                    let _ = timeout(Duration::from_secs(1), async {
-                        let _ = connection.disconnect(Disconnect::ByApplication, "", "").await;
-                        let _ = connection.await;
-                    }).await;
-                }
+            let request = tokio::select! {
+                _ = &mut connection => return,
+                request = &mut requested => request.ok(),
+                // open_shell consumes the login receiver after sending its
+                // request. Both wakeups may be ready on the same poll.
+                _ = tx.closed() => requested.try_recv().ok(),
+            };
+            if let Some(request) = request {
+                request.run(&connection).await;
             }
+            // Give the transport a bounded chance to flush SSH_DISCONNECT.
+            let _ = timeout(Duration::from_secs(1), async {
+                let _ = connection
+                    .disconnect(Disconnect::ByApplication, "", "")
+                    .await;
+                let _ = connection.await;
+            })
+            .await;
         })?;
-        Ok(Self { events })
+        Ok(Self { events, open })
+    }
+
+    pub fn open_shell(
+        self,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(RemoteShell, Receiver<ShellEvent>), Failure> {
+        let (shell, events, request) = shell::ShellRequest::new(cols, rows);
+        self.open.send(request).map_err(|_| Failure::Connection)?;
+        Ok((shell, events))
     }
 }
 

@@ -2,9 +2,12 @@
 mod auth;
 #[cfg(test)]
 pub(crate) mod auth_tests;
+mod shell;
 mod store;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vim_tests;
 
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 
@@ -17,6 +20,7 @@ use russh::{
 use tokio::{net::TcpStream, sync::oneshot, time::timeout};
 
 pub(crate) use auth::{Credentials, Login, LoginAttempt};
+pub(crate) use shell::{RemoteShell, ShellEnd, ShellEvent};
 pub(crate) use store::HostStore;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +210,9 @@ async fn connect(
     .map_err(|_| Failure::Connection)?;
     let config = client::Config {
         inactivity_timeout: probe.then(|| Duration::from_secs(15)),
+        // Detect a lost transport without expiring an idle interactive shell.
+        keepalive_interval: (!probe).then(|| Duration::from_secs(10)),
+        keepalive_max: 3,
         ..Default::default()
     };
     let connection = timeout(

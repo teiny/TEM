@@ -1,0 +1,224 @@
+use async_channel::Receiver;
+use gpui::{Context, Task, Window, div, prelude::*, px, rgb};
+use std::time::{Duration, Instant};
+
+use crate::{
+    Tem,
+    host_dialog::LoginTarget,
+    input::Composition,
+    screen::{GridSize, Screen},
+    ssh::{RemoteShell, ShellEnd, ShellEvent},
+};
+
+enum State {
+    Opening,
+    Running,
+    Ended(ShellEnd),
+}
+
+pub(crate) struct Remote {
+    pub target: LoginTarget,
+    pub screen: Screen,
+    shell: RemoteShell,
+    state: State,
+    grid: GridSize,
+    // Replacing the remote drops the receiver and all pending callbacks with it.
+    _pump: Task<()>,
+    sync_timer: Option<Task<()>>,
+}
+
+impl Remote {
+    pub fn ended(&self) -> bool {
+        matches!(self.state, State::Ended(_))
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(self.state, State::Running)
+    }
+
+    pub fn resize(&mut self, grid: GridSize) {
+        if grid != self.grid {
+            self.grid = grid;
+            // The Windows local ConPTY redraw workaround does not apply to SSH.
+            self.screen.term.resize(grid);
+            if !self.ended() {
+                self.shell.resize(grid.cols, grid.rows);
+            }
+        }
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        if self.active() {
+            self.shell.write(bytes);
+        }
+    }
+
+    fn receive(&mut self, event: ShellEvent) {
+        match event {
+            ShellEvent::Ready => self.state = State::Running,
+            ShellEvent::Data(data) => {
+                let reply = self.screen.feed(&data);
+                if !reply.is_empty() {
+                    self.shell.write(&reply);
+                }
+            }
+            ShellEvent::Closed(reason) => {
+                self.screen.finish_sync();
+                self.state = State::Ended(reason);
+            }
+        }
+    }
+
+    fn schedule_flush(&mut self, cx: &mut Context<Tem>) {
+        self.sync_timer = self.screen.sync_deadline().map(|deadline| {
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = view.update(cx, |this, cx| {
+                    if let Some(remote) = this.remote.as_mut() {
+                        let reply = remote.screen.finish_sync();
+                        if !reply.is_empty() {
+                            remote.shell.write(&reply);
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+        });
+    }
+
+    pub fn status(&self) -> String {
+        let label = match self.state {
+            State::Opening => "SSH · 正在打开",
+            State::Running => "SSH",
+            State::Ended(_) => "SSH · 已断开",
+        };
+        format!("{label}  {}@{}", self.target.username, self.target.address)
+    }
+
+    fn notice(&self) -> Option<String> {
+        let State::Ended(reason) = self.state else {
+            return None;
+        };
+        Some(match reason {
+            ShellEnd::Disconnected => "SSH 连接已中断".into(),
+            ShellEnd::Exited(code) => format!("远程 Shell 已退出，退出码 {code}"),
+            ShellEnd::PtyDenied => "服务器拒绝分配终端".into(),
+            ShellEnd::ShellDenied => "服务器拒绝启动 Shell".into(),
+            ShellEnd::Timeout => "打开远程终端超时".into(),
+        })
+    }
+}
+
+impl Tem {
+    pub(crate) fn attach_shell(
+        &mut self,
+        target: LoginTarget,
+        grid: GridSize,
+        shell: RemoteShell,
+        events: Receiver<ShellEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        let pump = cx.spawn(async move |view, cx| {
+            loop {
+                let first = events
+                    .recv()
+                    .await
+                    .unwrap_or(ShellEvent::Closed(ShellEnd::Disconnected));
+                let running = view.update(cx, |this, cx| {
+                    let Some(remote) = this.remote.as_mut() else {
+                        return false;
+                    };
+                    for event in std::iter::once(first)
+                        .chain(std::iter::from_fn(|| events.try_recv().ok()).take(15))
+                    {
+                        remote.receive(event);
+                        if remote.ended() {
+                            this.composition = Composition::default();
+                            break;
+                        }
+                    }
+                    remote.schedule_flush(cx);
+                    cx.notify();
+                    !remote.ended()
+                });
+                if !matches!(running, Ok(true)) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+            }
+        });
+        self.remote = Some(Remote {
+            target,
+            screen: Screen::new(grid),
+            shell,
+            state: State::Opening,
+            grid,
+            _pump: pump,
+            sync_timer: None,
+        });
+        self.composition = Composition::default();
+        self.scroll_rows = 0.;
+        cx.notify();
+    }
+
+    pub(crate) fn return_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote.take();
+        self.composition = Composition::default();
+        self.scroll_rows = 0.;
+        window.focus(&self.focus, cx);
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    pub(crate) fn disconnect_notice(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let message = self.remote.as_ref()?.notice()?;
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(crate::STATUS_HEIGHT))
+                .occlude()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_2()
+                .bg(rgb(0x252526))
+                .border_t_1()
+                .border_color(rgb(0x454545))
+                .text_size(px(13.))
+                .text_color(rgb(0xe7b777))
+                .child(div().flex_1().child(message))
+                .child(
+                    div()
+                        .id("return-local")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .text_color(rgb(0xd4d4d4))
+                        .hover(|s| s.bg(rgb(0x383838)))
+                        .on_click(cx.listener(|this, _, w, cx| this.return_local(w, cx)))
+                        .child("返回本地"),
+                )
+                .child(
+                    div()
+                        .id("reconnect")
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .bg(rgb(0x0e639c))
+                        .hover(|s| s.bg(rgb(0x1177bb)))
+                        .text_color(rgb(0xffffff))
+                        .on_click(cx.listener(|this, _, w, cx| this.open_host_dialog(w, cx)))
+                        .child("重新连接"),
+                ),
+        )
+    }
+}

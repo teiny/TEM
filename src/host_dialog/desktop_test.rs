@@ -1,6 +1,7 @@
 //! Exercise the live window against an isolated server and trust directory.
 use super::*;
 use crate::ssh::auth_tests::desktop_server;
+use crate::windows_test::visible;
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke, WindowHandle};
 use std::time::Duration;
 
@@ -87,14 +88,91 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     });
     replace(cx, &password);
     press(cx, "enter");
-    wait_for(cx, |state| matches!(state, State::Connected)).await;
-    press(cx, "escape");
+    let wait_remote = async |cx: &mut AsyncApp, marker: &str| {
+        for _ in 0..60 {
+            frame().await;
+            if handle
+                .update(cx, |tem, _, _| {
+                    tem.remote.is_some() && tem.interactive() && visible(tem).contains(marker)
+                })
+                .unwrap()
+            {
+                return;
+            }
+        }
+        panic!("missing remote marker {marker}");
+    };
+    wait_remote(cx, "SESSION-1").await;
+    let initial = handle
+        .update(cx, |tem, window, cx| {
+            assert!(tem.host_dialog.is_none() && tem.focus.is_focused(window));
+            let initial = Tem::grid_size(window);
+            tem.replace_text_in_range(None, "第一会话", window, cx);
+            window.resize(gpui::size(px(780.), px(520.)));
+            initial
+        })
+        .unwrap();
+    wait_remote(cx, "第一会话").await;
+    let dimensions = handle
+        .update(cx, |_, w, _| {
+            let grid = Tem::grid_size(w);
+            assert_ne!(grid, initial);
+            format!("SIZE-{}x{}", grid.cols, grid.rows)
+        })
+        .unwrap();
+    wait_remote(cx, &dimensions).await;
+    press(cx, "ctrl-d");
+    for _ in 0..60 {
+        frame().await;
+        if handle
+            .update(cx, |tem, _, _| tem.remote.as_ref().unwrap().ended())
+            .unwrap()
+        {
+            break;
+        }
+    }
+    handle
+        .update(cx, |tem, w, cx| {
+            assert!(tem.remote.as_ref().unwrap().ended());
+            assert!(!tem.interactive());
+            tem.replace_text_in_range(None, "stale-input", w, cx);
+            tem.replace_and_mark_text_in_range(None, "stale-ime", None, w, cx);
+            assert!(tem.composition.text.is_empty());
+        })
+        .unwrap();
+    press(cx, "ctrl-shift-h");
+    frame().await;
+    let reconnect = handle
+        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
+        .unwrap();
+    reconnect.update(cx, |view, cx| {
+        assert!(matches!(view.state, State::Login) && view.reconnect);
+        assert!(view.login.text_for_range(0..1).is_none());
+        view.login.edit(None, &password);
+        cx.notify();
+    });
+    press(cx, "enter");
+    wait_remote(cx, "SESSION-2").await;
+    handle
+        .update(cx, |tem, w, cx| {
+            let page = visible(tem);
+            assert!(
+                !page.contains("SESSION-1")
+                    && !page.contains("第一会话")
+                    && !page.contains("stale-input")
+            );
+            tem.return_local(w, cx);
+            assert!(!visible(tem).contains("stale-input"));
+            w.resize(gpui::size(px(960.), px(600.)));
+        })
+        .unwrap();
+    frame().await;
     finished
         .recv()
         .await
         .expect("SSH connection was not released");
     dir.close().unwrap();
-    println!("SSH host check, masked input, rejection, retry and disconnect OK");
+    println!("SSH login, resize, disconnect, fresh session and local isolation OK");
     press(cx, "ctrl-shift-h");
     frame().await;
     let dialog = handle

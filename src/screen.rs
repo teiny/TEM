@@ -359,6 +359,31 @@ mod tests {
     }
 
     #[test]
+    fn alternate_screen_tracks_remote_size_and_restores_the_prompt() {
+        use alacritty_terminal::term::TermMode;
+
+        let mut screen = Screen::new(GridSize { cols: 80, rows: 24 });
+        screen.feed(b"$ \x1b[?1049h\x1b[?1h\x1b[Heditor");
+        assert!(
+            screen
+                .term
+                .mode()
+                .contains(TermMode::ALT_SCREEN | TermMode::APP_CURSOR)
+        );
+        assert_eq!(screen.term.grid()[Line(0)][Column(0)].c, 'e');
+        screen.term.resize(GridSize { cols: 37, rows: 12 });
+        assert_eq!(screen.feed(b"\x1b[18t"), b"\x1b[8;12;37t");
+        screen.feed(b"\x1b[?1l\x1b[?1049l");
+        assert!(
+            !screen
+                .term
+                .mode()
+                .intersects(TermMode::ALT_SCREEN | TermMode::APP_CURSOR)
+        );
+        assert_eq!(screen.term.grid()[Line(0)][Column(0)].c, '$');
+    }
+
+    #[test]
     fn interrupted_synchronized_output_is_flushed() {
         let mut screen = Screen::new(GridSize { cols: 40, rows: 3 });
         screen.feed(b"\x1b[?2026hhello\x1b[6n");

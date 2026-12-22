@@ -18,8 +18,8 @@ fn enter(view: &mut Tem, window: &mut Window, cx: &mut Context<Tem>) {
     );
 }
 
-fn visible(view: &Tem) -> String {
-    view.screen
+pub(crate) fn visible(view: &Tem) -> String {
+    view.active_screen()
         .term
         .grid()
         .display_iter()

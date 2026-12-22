@@ -3,6 +3,7 @@
 mod host_dialog;
 mod input;
 mod pty;
+mod remote;
 mod screen;
 mod ssh;
 
@@ -36,6 +37,7 @@ const SHELL: &str = if cfg!(windows) {
 struct Tem {
     focus: FocusHandle,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
+    remote: Option<remote::Remote>,
     session: Option<Session>,
     status: String,
     screen: Screen,
@@ -79,6 +81,8 @@ impl Tem {
             Err(error) => (None, format!("Cannot start {SHELL} · {error:#}")),
         };
         cx.on_app_quit(|this, _| {
+            this.host_dialog.take();
+            this.remote.take();
             this.session.take();
             async {}
         })
@@ -87,6 +91,7 @@ impl Tem {
         Self {
             focus,
             host_dialog: None,
+            remote: None,
             session,
             status,
             grid,
@@ -136,34 +141,60 @@ impl Tem {
             Output::Exit(reason) => {
                 self.screen.finish_sync();
                 self.session.take();
-                self.composition = Composition::default();
+                if self.remote.is_none() {
+                    self.composition = Composition::default();
+                }
                 self.status = format!("{SHELL} exited · {reason}");
             }
         }
     }
 
+    fn active_screen(&self) -> &Screen {
+        self.remote.as_ref().map_or(&self.screen, |r| &r.screen)
+    }
+
+    fn active_screen_mut(&mut self) -> &mut Screen {
+        self.remote
+            .as_mut()
+            .map_or(&mut self.screen, |r| &mut r.screen)
+    }
+
+    fn interactive(&self) -> bool {
+        self.remote
+            .as_ref()
+            .map_or(self.session.is_some(), remote::Remote::active)
+    }
+
     fn send(&mut self, bytes: &[u8]) {
-        if self.host_dialog.is_some() {
+        if self.host_dialog.is_some() || !self.interactive() {
             return;
         }
-        if let Some(session) = &self.session {
-            self.screen.term.selection = None;
-            self.screen.term.scroll_display(Scroll::Bottom);
+        let term = &mut self.active_screen_mut().term;
+        term.selection = None;
+        term.scroll_display(Scroll::Bottom);
+        if let Some(remote) = &self.remote {
+            remote.write(bytes);
+        } else if let Some(session) = &self.session {
             session.write(bytes);
         }
     }
 
     fn select(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let (cell, side) = self.screen.hit(event.position - self.bounds.origin);
-        self.screen.term.selection = Some(Selection::new(SelectionType::Simple, cell, side));
+        let (cell, side) = self
+            .active_screen()
+            .hit(event.position - self.bounds.origin);
+        self.active_screen_mut().term.selection =
+            Some(Selection::new(SelectionType::Simple, cell, side));
         cx.notify();
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.pressed_button == Some(MouseButton::Left) {
-            let (cell, side) = self.screen.hit(event.position - self.bounds.origin);
-            if let Some(selection) = &mut self.screen.term.selection {
+            let (cell, side) = self
+                .active_screen()
+                .hit(event.position - self.bounds.origin);
+            if let Some(selection) = &mut self.active_screen_mut().term.selection {
                 selection.update(cell, side);
                 cx.notify();
             }
@@ -177,7 +208,9 @@ impl Tem {
         };
         let rows = self.scroll_rows.trunc() as i32;
         self.scroll_rows -= rows as f32;
-        self.screen.term.scroll_display(Scroll::Delta(rows));
+        self.active_screen_mut()
+            .term
+            .scroll_display(Scroll::Delta(rows));
         cx.notify();
     }
 }
@@ -194,7 +227,16 @@ impl Render for Tem {
         } else if grid != self.grid {
             window.request_animation_frame();
         }
-        let grid = self.grid;
+        let grid = if let Some(remote) = self.remote.as_mut() {
+            remote.resize(grid);
+            grid
+        } else {
+            self.grid
+        };
+        let status = self
+            .remote
+            .as_ref()
+            .map_or_else(|| self.status.clone(), remote::Remote::status);
         let focus = self.focus.clone();
         let view = cx.entity();
         let terminal = canvas(
@@ -203,10 +245,10 @@ impl Render for Tem {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
                 view.update(cx, |this, cx| {
                     this.bounds = bounds;
-                    this.screen.paint(
+                    this.active_screen().paint(
                         bounds,
                         &this.composition,
-                        this.session.is_some(),
+                        this.interactive(),
                         window,
                         cx,
                     );
@@ -250,18 +292,19 @@ impl Render for Tem {
                     .child(
                         div()
                             .flex()
+                            .min_w_0()
                             .items_center()
                             .gap_2()
                             .child(
                                 div()
-                                    .text_color(rgb(if self.session.is_some() {
+                                    .text_color(rgb(if self.interactive() {
                                         0x75beff
                                     } else {
                                         0xe7b777
                                     }))
                                     .child(">_"),
                             )
-                            .child(self.status.clone()),
+                            .child(div().truncate().child(status)),
                     )
                     .child(
                         div()
@@ -269,22 +312,36 @@ impl Render for Tem {
                             .flex_none()
                             .gap_2()
                             .items_center()
-                            .child(
-                                div()
-                                    .id("ssh-host")
-                                    .cursor_pointer()
-                                    .px_2()
-                                    .text_color(rgb(0x75beff))
-                                    .hover(|style| style.bg(rgb(0x363636)))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_host_dialog(window, cx)
-                                    }))
-                                    .child("SSH"),
+                            .when(
+                                !self.remote.as_ref().is_some_and(remote::Remote::ended),
+                                |bar| {
+                                    bar.child(
+                                        div()
+                                            .id("ssh-host")
+                                            .cursor_pointer()
+                                            .px_2()
+                                            .text_color(rgb(0x75beff))
+                                            .hover(|style| style.bg(rgb(0x363636)))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if this.remote.is_some() {
+                                                    this.return_local(window, cx)
+                                                } else {
+                                                    this.open_host_dialog(window, cx)
+                                                }
+                                            }))
+                                            .child(if self.remote.is_some() {
+                                                "断开"
+                                            } else {
+                                                "SSH"
+                                            }),
+                                    )
+                                },
                             )
                             .child(format!("{} × {}", grid.cols, grid.rows))
                             .when(grid.cols >= 42, |bar| bar.child("UTF-8")),
                     ),
             )
+            .children(self.disconnect_notice(cx))
             .children(self.host_dialog.clone())
     }
 }

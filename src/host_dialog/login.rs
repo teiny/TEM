@@ -11,6 +11,14 @@ enum Field {
     Secret,
 }
 
+// Only these non-secret fields survive a login. Reconnect asks for fresh credentials.
+pub(crate) struct LoginTarget {
+    pub address: String,
+    pub username: String,
+    pub store: HostStore,
+    key_path: Option<PathBuf>,
+}
+
 #[derive(Default)]
 pub(super) struct LoginForm {
     username: String,
@@ -36,6 +44,16 @@ fn byte_offset(text: &str, mut units: usize) -> Option<usize> {
 }
 
 impl LoginForm {
+    pub(super) fn reconnect(target: &LoginTarget) -> Self {
+        Self {
+            username: target.username.clone(),
+            use_key: target.key_path.is_some(),
+            path: target.key_path.clone(),
+            active: Field::Secret,
+            ..Default::default()
+        }
+    }
+
     fn value(&self, field: Field) -> &str {
         match field {
             Field::Username => &self.username,
@@ -256,12 +274,21 @@ impl HostDialog {
                 return;
             }
         };
-        let attempt = match self
-            .store
-            .clone()
-            .ok_or(Failure::Storage)
-            .and_then(|store| LoginAttempt::with_store(endpoint, store, login))
-        {
+        let Some(store) = self.store.clone() else {
+            self.login_failed(Failure::Storage);
+            cx.notify();
+            return;
+        };
+        let target = LoginTarget {
+            address: endpoint.to_string(),
+            username: login.username.clone(),
+            key_path: match &login.credentials {
+                Credentials::PrivateKey { path, .. } => Some(path.clone()),
+                Credentials::Password(_) => None,
+            },
+            store: store.clone(),
+        };
+        let attempt = match LoginAttempt::with_store(endpoint, store, login) {
             Ok(attempt) => attempt,
             Err(error) => {
                 self.login_failed(error);
@@ -276,22 +303,23 @@ impl HostDialog {
                 .recv()
                 .await
                 .unwrap_or(Err(Failure::Connection));
-            let connected = status.is_ok();
-            let updated = view.update(cx, |this, cx| {
-                match status {
-                    Ok(()) => this.state = State::Connected,
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !matches!(this.state, State::Authenticating) {
+                    return;
+                }
+                let grid = Tem::grid_size(window);
+                match status.and_then(|()| attempt.open_shell(grid.cols, grid.rows)) {
+                    Ok((shell, events)) => {
+                        let _ = this.parent.update(cx, |tem, cx| {
+                            tem.host_dialog = None;
+                            tem.attach_shell(target, grid, shell, events, cx);
+                            window.focus(&tem.focus, cx);
+                        });
+                    }
                     Err(error) => this.login_failed(error),
                 }
                 cx.notify();
             });
-            if connected && updated.is_ok() {
-                // Keeping the receiver alive owns the authenticated session.
-                let _ = attempt.events.recv().await;
-                let _ = view.update(cx, |this, cx| {
-                    this.state = State::Disconnected;
-                    cx.notify();
-                });
-            }
         }));
         cx.notify();
     }

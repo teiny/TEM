@@ -27,7 +27,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config \
             libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
-            libxkbcommon-x11-dev libvulkan1
+            libxkbcommon-x11-dev libvulkan1 vim
 
       - name: Build TEM
         run: cargo build --locked
@@ -35,7 +35,11 @@ jobs:
       - name: Test terminal and isolated SSH channels
         run: cargo test --locked
 
+      - name: Test full-screen Vim over SSH
+        if: runner.os == 'Linux'
+        run: cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact --nocapture
+
       - name: Test Windows PowerShell with ConPTY
         if: runner.os == 'Windows'
         run: |
-          cargo test --locked --bin tem -- --ignored --skip desktop_round_trip --test-threads=1
+          cargo test --locked --bin tem -- --ignored --skip desktop_round_trip --skip vim_over_ssh --test-threads=1

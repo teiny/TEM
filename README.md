@@ -4,8 +4,8 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 
 The preview starts a local terminal with Windows PowerShell on Windows and the
 default shell on macOS and Linux. Windows is the first release target. CI builds
-all three platforms. The preview supports SSH host verification and login
-with a password or a local private key.
+all three platforms. The preview supports interactive SSH sessions with
+host verification and password or private key authentication.
 
 ## Build and run
 
@@ -64,9 +64,21 @@ login connection before sending authentication requests. If authentication
 fails, check the username and method, re-enter the secret and try again.
 TEM does not save passwords, passphrases or copies of private keys.
 
-After login, the connection stays open until you choose **断开连接**, press
-Esc or the server disconnects. This preview does not yet open a remote shell
-or transfer files. Closing the dialog returns you to the local terminal.
+## Work in a remote shell
+
+After login, TEM opens an interactive shell on the authenticated connection.
+The status bar shows the remote account, host and port. The local session
+continues running separately. Choose **断开** to disconnect and return to it.
+
+TEM requests an `xterm-256color` terminal and sends updated rows and columns
+when you resize the window. In Vim, use Esc to leave insert mode and
+`Ctrl+V` for visual block mode. Use `Ctrl+Shift+V` to paste.
+
+If the shell exits or the connection drops, the last remote screen stays
+visible and stops accepting input. Choose **返回本地** for the local terminal
+or **重新连接** (`Ctrl+Shift+H`) to authenticate again. Reconnecting checks
+the host key and starts a new session with an empty terminal. TEM never
+replays commands from the previous session.
 
 ## Tests
 
@@ -75,8 +87,15 @@ verification and authentication tests use a loopback listener, ephemeral
 keys, generated credentials and a temporary store. The SSH/SFTP concurrency
 test runs in memory with an echo-only shell.
 Neither test setup requires credentials or an external server.
-On a Windows desktop, also run the PowerShell and GPUI checks with
-`cargo test --locked --bin tem -- --ignored --test-threads=1`.
+
+On a Windows desktop, run the PowerShell and GPUI checks with
+`cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1`.
+
+For the full-screen editor test, install Vim on PATH or set `TEM_TEST_VIM`
+to its executable path. Run
+`cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact`.
+The test runs Vim in a temporary directory behind a loopback SSH connection,
+edits a file, resizes the terminal and verifies the saved contents.
 
 ## License
 

@@ -1,6 +1,7 @@
-//! Real SSH authentication against a loopback-only server. No shell is provided.
+//! Real SSH authentication with a loopback-only echo service. Never runs commands.
 use super::*;
 use russh::{
+    Channel, ChannelId, Pty,
     keys::{Algorithm, PrivateKey, ssh_key::LineEnding},
     server::{self, Auth, PublicKeyOffer, VerifiedPublicKey},
 };
@@ -18,11 +19,21 @@ fn secret() -> Zeroizing<String> {
     Zeroizing::new(format!(" 测试-{} ", rand::random::<u128>()))
 }
 
+#[derive(Clone, Copy)]
+enum Terminal {
+    Disabled,
+    DenyPty,
+    DenyShell,
+    Echo(u8),
+}
+
 #[derive(Clone)]
 struct Account {
     password: Zeroizing<String>,
     public_key: PublicKey,
     contacted: Arc<AtomicBool>,
+    terminal: Terminal,
+    size: Option<(u32, u32)>,
 }
 
 impl server::Handler for Account {
@@ -60,10 +71,82 @@ impl server::Handler for Account {
             },
         )
     }
+
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if !matches!(self.terminal, Terminal::Disabled) {
+            reply.accept().await;
+        }
+        Ok(())
+    }
+
+    async fn pty_request(
+        &mut self,
+        id: ChannelId,
+        term: &str,
+        cols: u32,
+        rows: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if matches!(self.terminal, Terminal::DenyPty)
+            || term != "xterm-256color"
+            || cols == 0
+            || rows == 0
+        {
+            return session.channel_failure(id);
+        }
+        self.size = Some((cols, rows));
+        session.channel_success(id)
+    }
+
+    async fn shell_request(
+        &mut self,
+        id: ChannelId,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        let (Terminal::Echo(number), Some((cols, rows))) = (self.terminal, self.size) else {
+            return session.channel_failure(id);
+        };
+        session.channel_success(id)?;
+        session.data(id, format!("SESSION-{number}\r\nSIZE-{cols}x{rows}\r\n"))
+    }
+
+    async fn window_change_request(
+        &mut self,
+        id: ChannelId,
+        cols: u32,
+        rows: u32,
+        _: u32,
+        _: u32,
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        self.size = Some((cols, rows));
+        session.channel_success(id)?;
+        session.data(id, format!("SIZE-{cols}x{rows}\r\n"))
+    }
+
+    async fn data(
+        &mut self,
+        id: ChannelId,
+        data: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        if matches!(self.terminal, Terminal::Echo(1)) && data == [4] {
+            // Abort the underlying transport without sending EOF or exit-status.
+            return Err(russh::Error::Disconnect);
+        }
+        session.data(id, data.to_vec())
+    }
 }
 
-// The desktop test drives one identity check and two logins through GPUI.
-#[cfg(windows)]
+// Shared by the headless transport test and the Windows GPUI test.
 pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Receiver<()>) {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
@@ -73,6 +156,8 @@ pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Rece
         password: password.clone(),
         public_key: key().public_key().clone(),
         contacted: Arc::default(),
+        terminal: Terminal::Disabled,
+        size: None,
     };
     let (done, finished) = bounded(1);
     spawn_worker(async move {
@@ -83,20 +168,111 @@ pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Rece
             ..Default::default()
         });
         let connections = async {
-            for _ in 0..3 {
+            // Probe, rejected login, accepted login, manual reconnection.
+            for (index, terminal) in [
+                Terminal::Disabled,
+                Terminal::Disabled,
+                Terminal::Echo(1),
+                Terminal::Echo(2),
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let (stream, _) = listener.accept().await.unwrap();
-                let session = server::run_stream(config.clone(), stream, account.clone())
+                let mut handler = account.clone();
+                handler.terminal = terminal;
+                handler.contacted.store(false, Ordering::SeqCst);
+                let (_handle, session) = server::start_stream(config.clone(), stream, handler)
                     .await
                     .unwrap();
-                let _ = session.await;
+                let result = session.await;
+                assert_eq!(account.contacted.load(Ordering::SeqCst), index != 0);
+                if matches!(terminal, Terminal::Echo(1)) {
+                    assert!(matches!(result, Err(russh::Error::Disconnect)));
+                }
             }
         };
-        if timeout(Duration::from_secs(20), connections).await.is_ok() {
+        if timeout(Duration::from_secs(30), connections).await.is_ok() {
             let _ = done.try_send(());
         }
     })
     .unwrap();
     (address, USER, password, finished)
+}
+
+async fn expect_output(events: &Receiver<ShellEvent>, expected: &str) {
+    let mut bytes = Vec::new();
+    while bytes.len() < expected.len() {
+        let ShellEvent::Data(chunk) = events.recv().await.unwrap() else {
+            panic!("shell closed or restarted before producing its output");
+        };
+        bytes.extend(chunk);
+    }
+    assert_eq!(bytes, expected.as_bytes());
+}
+
+#[tokio::test]
+async fn shell_round_trip_resize_disconnect_and_fresh_login() {
+    timeout(Duration::from_secs(20), async {
+        let (address, username, password, finished) = desktop_server();
+        let endpoint = Endpoint::parse(&address).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = HostStore::new(dir.path().to_owned());
+        let probe = Probe::with_store(endpoint.clone(), store.clone()).unwrap();
+        let prompt = probe.prompts.recv().await.unwrap();
+        prompt.decision.send(true).unwrap();
+        assert!(matches!(
+            probe.result.recv().await.unwrap(),
+            Ok(Verified::Saved)
+        ));
+
+        let connect = |password| {
+            let login = Login {
+                username: username.into(),
+                credentials: Credentials::Password(password),
+            };
+            LoginAttempt::with_store(endpoint.clone(), store.clone(), login).unwrap()
+        };
+        let denied = connect(secret());
+        assert!(matches!(
+            denied.events.recv().await.unwrap(),
+            Err(Failure::Authentication)
+        ));
+
+        let attempt = connect(password.clone());
+        attempt.events.recv().await.unwrap().unwrap();
+        let (shell, events) = attempt.open_shell(80, 24).unwrap();
+        assert!(matches!(events.recv().await.unwrap(), ShellEvent::Ready));
+        expect_output(&events, "SESSION-1\r\nSIZE-80x24\r\n").await;
+        shell.write("中文\x1b[A\x1b".as_bytes());
+        expect_output(&events, "中文\x1b[A\x1b").await;
+        shell.resize(117, 31);
+        expect_output(&events, "SIZE-117x31\r\n").await;
+        shell.write(&[4]);
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            ShellEvent::Closed(ShellEnd::Disconnected)
+        ));
+
+        // Keep the old handle alive. Neither it nor its pending input may
+        // redirect data to a second, independently authenticated connection.
+        shell.write(b"stale");
+        let retry = connect(password);
+        retry.events.recv().await.unwrap().unwrap();
+        let (fresh, incoming) = retry.open_shell(90, 26).unwrap();
+        assert!(matches!(incoming.recv().await.unwrap(), ShellEvent::Ready));
+        expect_output(&incoming, "SESSION-2\r\nSIZE-90x26\r\n").await;
+        shell.write(b"stale");
+        fresh.write(b"new");
+        expect_output(&incoming, "new").await;
+        drop(fresh);
+        finished
+            .recv()
+            .await
+            .expect("SSH connections did not terminate");
+    })
+    .await
+    .expect("SSH shell or reconnect timed out");
 }
 
 struct Fixture {
@@ -118,6 +294,8 @@ impl Fixture {
                 password: secret(),
                 public_key: authorized.public_key().clone(),
                 contacted: Arc::default(),
+                terminal: Terminal::Disabled,
+                size: None,
             },
             store: HostStore::new(dir.path().join("hosts")),
         }
@@ -171,6 +349,46 @@ impl Fixture {
         })
         .await
         .expect("SSH authentication timed out")
+    }
+}
+
+#[tokio::test]
+async fn refused_pty_or_shell_never_becomes_interactive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut server = Fixture::new(&dir, &key()).await;
+    server.trust();
+    for terminal in [Terminal::DenyPty, Terminal::DenyShell] {
+        server.account.terminal = terminal;
+        let login = Login {
+            username: USER.into(),
+            credentials: Credentials::Password(server.account.password.clone()),
+        };
+        let attempt =
+            LoginAttempt::with_store(server.endpoint.clone(), server.store.clone(), login).unwrap();
+        timeout(Duration::from_secs(10), async {
+            let (stream, _) = server.listener.accept().await.unwrap();
+            let config = server::Config {
+                keys: vec![server.host.clone()],
+                ..Default::default()
+            };
+            let session = server::run_stream(Arc::new(config), stream, server.account.clone())
+                .await
+                .unwrap();
+            attempt.events.recv().await.unwrap().unwrap();
+            let (shell, events) = attempt.open_shell(80, 25).unwrap();
+            assert!(matches!(
+                (terminal, events.recv().await.unwrap()),
+                (Terminal::DenyPty, ShellEvent::Closed(ShellEnd::PtyDenied))
+                    | (
+                        Terminal::DenyShell,
+                        ShellEvent::Closed(ShellEnd::ShellDenied)
+                    )
+            ));
+            drop(shell);
+            let _ = session.await;
+        })
+        .await
+        .expect("refused session was not closed");
     }
 }
 

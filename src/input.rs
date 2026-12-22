@@ -94,6 +94,9 @@ impl EntityInputHandler for Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.host_dialog.is_some() || !self.interactive() {
+            return;
+        }
         self.composition.update(text, selection);
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
@@ -107,7 +110,7 @@ impl EntityInputHandler for Tem {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let mut caret = self.screen.caret(bounds);
+        let mut caret = self.active_screen().caret(bounds);
         caret.origin.x += px(self.composition.cursor_cells() as f32 * CELL_W);
         Some(caret)
     }
@@ -123,7 +126,11 @@ impl EntityInputHandler for Tem {
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            let bracketed = self.screen.term.mode().contains(TermMode::BRACKETED_PASTE);
+            let bracketed = self
+                .active_screen()
+                .term
+                .mode()
+                .contains(TermMode::BRACKETED_PASTE);
             let text = paste_text(&text, bracketed);
             self.replace_text_in_range(None, &text, window, cx);
         }
@@ -153,6 +160,7 @@ fn key_action(
     composing: bool,
     selection: bool,
     app_cursor: bool,
+    remote: bool,
 ) -> Option<Key> {
     if composing || event.prefer_character_input {
         return None;
@@ -165,7 +173,9 @@ fn key_action(
     if mods.control {
         return match key.as_bytes() {
             [b'c' | b'C'] if selection || mods.shift => Some(Key::Copy),
-            [b'v' | b'V'] => Some(Key::Paste),
+            [b'v' | b'V'] if !remote || mods.shift => Some(Key::Paste),
+            [b'['..=b'_'] if remote => Some(Key::Send(vec![key.as_bytes()[0] & 0x1f])),
+            _ if remote && key == "space" => Some(Key::Send(vec![0])),
             [c] if c.is_ascii_alphabetic() => Some(Key::Send(vec![c & 0x1f])),
             _ => None,
         };
@@ -181,6 +191,18 @@ fn key_action(
         "delete" => b"\x1b[3~",
         "pageup" => b"\x1b[5~",
         "pagedown" => b"\x1b[6~",
+        "f1" => b"\x1bOP",
+        "f2" => b"\x1bOQ",
+        "f3" => b"\x1bOR",
+        "f4" => b"\x1bOS",
+        "f5" => b"\x1b[15~",
+        "f6" => b"\x1b[17~",
+        "f7" => b"\x1b[18~",
+        "f8" => b"\x1b[19~",
+        "f9" => b"\x1b[20~",
+        "f10" => b"\x1b[21~",
+        "f11" => b"\x1b[23~",
+        "f12" => b"\x1b[24~",
         _ => {
             let suffix = match key {
                 "up" => b'A',
@@ -220,19 +242,20 @@ impl Tem {
             cx.stop_propagation();
             return;
         }
-        let term = &self.screen.term;
+        let term = &self.active_screen().term;
         let action = key_action(
             event,
             !self.composition.text.is_empty(),
             term.selection.as_ref().is_some_and(|s| !s.is_empty()),
             term.mode().contains(TermMode::APP_CURSOR),
+            self.remote.is_some(),
         );
         match action {
             Some(Key::Send(bytes)) => self.send(&bytes),
             Some(Key::Copy) => {
                 if let Some(text) = term.selection_to_string().filter(|s| !s.is_empty()) {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.screen.term.selection = None;
+                    self.active_screen_mut().term.selection = None;
                     cx.notify();
                 }
             }
@@ -275,16 +298,16 @@ mod tests {
     #[test]
     fn text_and_ime_selection_keys_are_left_to_the_platform() {
         for name in ["a", "space"] {
-            assert_eq!(key_action(&key(name), false, false, false), None);
+            assert_eq!(key_action(&key(name), false, false, false, false), None);
         }
         for name in ["enter", "escape", "backspace", "down"] {
-            assert_eq!(key_action(&key(name), true, false, false), None);
+            assert_eq!(key_action(&key(name), true, false, false, false), None);
         }
     }
 
     #[test]
     fn copy_does_not_interrupt_the_shell() {
-        let action = |name, selection| key_action(&key(name), false, selection, false);
+        let action = |name, selection| key_action(&key(name), false, selection, false, false);
         assert_eq!(action("ctrl-c", false), Some(Key::Send(vec![3])));
         assert_eq!(action("ctrl-c", true), Some(Key::Copy));
         assert_eq!(action("ctrl-shift-c", false), Some(Key::Copy));
@@ -295,13 +318,24 @@ mod tests {
     #[test]
     fn cursor_keys_follow_terminal_mode() {
         assert_eq!(
-            key_action(&key("up"), false, false, false),
+            key_action(&key("up"), false, false, false, false),
             Some(Key::Send(b"\x1b[A".to_vec()))
         );
         assert_eq!(
-            key_action(&key("up"), false, false, true),
+            key_action(&key("up"), false, false, true, false),
             Some(Key::Send(b"\x1bOA".to_vec()))
         );
+    }
+
+    #[test]
+    fn remote_keys_reach_full_screen_editors() {
+        let action = |name| key_action(&key(name), false, false, true, true);
+        assert_eq!(action("escape"), Some(Key::Send(vec![27])));
+        assert_eq!(action("ctrl-["), Some(Key::Send(vec![27])));
+        assert_eq!(action("ctrl-v"), Some(Key::Send(vec![22])));
+        assert_eq!(action("ctrl-shift-v"), Some(Key::Paste));
+        assert_eq!(action("f1"), Some(Key::Send(b"\x1bOP".to_vec())));
+        assert_eq!(action("left"), Some(Key::Send(b"\x1bOD".to_vec())));
     }
 
     #[test]

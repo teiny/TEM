@@ -4,6 +4,7 @@ use std::ops::Range;
 pub(super) mod desktop_test;
 mod login;
 use login::LoginForm;
+pub(crate) use login::LoginTarget;
 
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
@@ -22,8 +23,6 @@ enum State {
     Done(Result<Verified, Failure>),
     Login,
     Authenticating,
-    Connected,
-    Disconnected,
 }
 
 pub(crate) struct HostDialog {
@@ -35,6 +34,7 @@ pub(crate) struct HostDialog {
     state: State,
     store: Option<HostStore>,
     login: LoginForm,
+    reconnect: bool,
     task: Option<Task<()>>,
 }
 
@@ -43,6 +43,11 @@ impl Tem {
         if self.host_dialog.is_some() || !self.composition.text.is_empty() {
             return;
         }
+        let target = match &self.remote {
+            Some(remote) if remote.ended() => Some(&remote.target),
+            Some(_) => return,
+            None => None,
+        };
         let parent = cx.weak_entity();
         self.host_dialog = Some(cx.new(|cx| {
             let focus = cx.focus_handle();
@@ -50,12 +55,17 @@ impl Tem {
             HostDialog {
                 parent,
                 focus,
-                address: String::new(),
+                address: target.map(|t| t.address.clone()).unwrap_or_default(),
                 selection: 0..0,
                 invalid: false,
-                state: State::Input,
-                store: HostStore::local(),
-                login: LoginForm::default(),
+                state: if target.is_some() {
+                    State::Login
+                } else {
+                    State::Input
+                },
+                store: target.map(|t| t.store.clone()).or_else(HostStore::local),
+                login: target.map(LoginForm::reconnect).unwrap_or_default(),
+                reconnect: target.is_some(),
                 task: None,
             }
         }));
@@ -430,6 +440,9 @@ impl Render for HostDialog {
                 "首次连接此 SSH 主机"
             }
             State::Login => {
+                if self.reconnect {
+                    body = body.child("将建立新会话，之前的命令不会重放。请重新认证。");
+                }
                 body = body.child(self.login_fields(cx));
                 actions = actions
                     .child(
@@ -440,28 +453,17 @@ impl Render for HostDialog {
                         button("登录", true)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_login(cx))),
                     );
-                "SSH 登录"
+                if self.reconnect {
+                    "重新连接 SSH"
+                } else {
+                    "SSH 登录"
+                }
             }
             State::Authenticating => {
                 actions = actions.child(
                     button("取消", false).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                 );
                 "正在核对主机并登录…"
-            }
-            State::Connected => {
-                body = body.child("身份认证已通过。连接保持到断开为止，暂未开启远程终端。");
-                actions = actions.child(
-                    button("断开连接", true)
-                        .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                );
-                "SSH 登录成功"
-            }
-            State::Disconnected => {
-                body = body.child("SSH 连接已结束。");
-                actions = actions.child(
-                    button("关闭", true).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
-                );
-                "已断开连接"
             }
             State::Done(status) => {
                 let message = match status {
