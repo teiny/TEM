@@ -2,6 +2,8 @@
 #[cfg(all(test, windows))]
 pub(crate) mod desktop_test;
 mod icons;
+#[cfg(all(test, windows))]
+pub(crate) mod tab_test;
 #[cfg(test)]
 mod tests;
 mod transfers;
@@ -18,7 +20,7 @@ use crate::{
 
 pub(crate) use icons::{Icon, icon};
 pub(crate) use transfers::Transfers;
-pub(crate) use view::{Hint, Layout};
+pub(crate) use view::{Hint, Layout, TAB};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Side {

@@ -59,6 +59,10 @@ pub(crate) async fn exercise(
     let click = |cx: &mut AsyncApp, x, y, modifiers| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
+                // A completed async update need not have painted its new hitboxes
+                // yet. Draw the current state before dispatching a synthetic click.
+                window.refresh();
+                window.draw(cx).clear(cx);
                 let position = point(px(x), px(y));
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
@@ -109,7 +113,15 @@ pub(crate) async fn exercise(
                 return;
             }
         }
-        panic!("explorer, remote resize or echo stalled");
+        handle.update(cx, |tem, w, _| {
+            let remote = tem.remote.as_ref().unwrap();
+            panic!(
+                "stalled explorer: local_pending={}, remote_pending={}, transfer={}, conflict={:?}, grid={:?}, last_size={:?}, echo={echo:?}",
+                tem.local_files.pending.is_some(), remote.files.pending.is_some(),
+                remote.transfers.is_running(), remote.transfers.conflict(), tem.layout(w).grid,
+                visible(tem).rsplit_once("SIZE-").map(|(_, tail)| tail.chars().take(8).collect::<String>())
+            );
+        }).unwrap();
     };
 
     let title = crate::frame::TITLE_HEIGHT;

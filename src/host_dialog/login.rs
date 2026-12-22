@@ -16,7 +16,7 @@ pub(crate) struct LoginTarget {
     pub address: String,
     pub username: String,
     pub store: HostStore,
-    key_path: Option<PathBuf>,
+    pub(crate) key_path: Option<PathBuf>,
 }
 
 #[derive(Default)]

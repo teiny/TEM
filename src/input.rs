@@ -240,6 +240,26 @@ impl Tem {
         let stroke = &event.keystroke;
         if stroke.modifiers.control
             && stroke.modifiers.shift
+            && stroke.key.eq_ignore_ascii_case("f")
+        {
+            if !event.is_held {
+                if self.layout(window).overlay {
+                    self.toggle_files(window, cx);
+                }
+                self.open_find(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|bar| bar.read(cx).focus.is_focused(window))
+        {
+            return;
+        }
+        if stroke.modifiers.control
+            && stroke.modifiers.shift
             && stroke.key.eq_ignore_ascii_case("b")
         {
             if !event.is_held {

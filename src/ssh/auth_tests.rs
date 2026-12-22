@@ -1,5 +1,7 @@
 //! Loopback-only SSH authentication, echo, and synthetic SFTP directories.
 mod sftp;
+#[cfg(windows)]
+pub(crate) mod tabs;
 
 use super::*;
 use russh::{

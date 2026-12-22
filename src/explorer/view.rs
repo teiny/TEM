@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 const RAIL: f32 = 48.;
 const PANEL: f32 = 280.;
-const TAB: f32 = 35.;
+pub(crate) const TAB: f32 = 35.;
 
 pub(crate) struct Layout {
     pub rail: bool,

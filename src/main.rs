@@ -2,6 +2,7 @@
 
 mod bookmarks;
 mod explorer;
+mod find;
 mod frame;
 mod host_dialog;
 mod input;
@@ -9,6 +10,7 @@ mod pty;
 mod remote;
 mod screen;
 mod ssh;
+mod workspace;
 
 #[cfg(all(test, windows))]
 mod windows_test;
@@ -37,6 +39,8 @@ const SHELL: &str = if cfg!(windows) {
 };
 
 struct Tem {
+    workspace: Option<gpui::WeakEntity<workspace::Workspace>>,
+    find: Option<gpui::Entity<find::Find>>,
     focus: FocusHandle,
     app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
@@ -96,6 +100,8 @@ impl Tem {
         .detach();
 
         Self {
+            workspace: None,
+            find: None,
             focus,
             app_icon: frame::app_icon(cx),
             host_dialog: None,
@@ -286,9 +292,10 @@ impl Render for Tem {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .when(layout.tab, |d| d.child(self.terminal_tab()))
+                            .when(layout.tab, |d| d.child(self.tab_strip(cx)))
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .p(px(PADDING))
@@ -297,7 +304,8 @@ impl Render for Tem {
                                     .on_mouse_down(MouseButton::Left, cx.listener(Self::select))
                                     .on_mouse_move(cx.listener(Self::drag))
                                     .on_scroll(cx.listener(Self::scroll))
-                                    .child(terminal.size_full()),
+                                    .child(terminal.size_full())
+                                    .children(self.find.clone()),
                             )
                             .children(self.transfer_panel(&layout, cx)),
                     )
@@ -317,7 +325,7 @@ fn main() {
         .run(|cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
             let window = cx.open_window(frame::options("TEM", bounds), |window, cx| {
-                cx.new(|cx| Tem::new(window, cx))
+                cx.new(|cx| workspace::Workspace::new(window, cx))
             });
             cx.spawn(async move |cx| {
                 if let Err(error) = window.await {

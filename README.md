@@ -23,6 +23,7 @@ same window. You can keep typing in the shell while files transfer.
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Host bookmarks | Save, edit and delete connections. Search by name, host or username and reopen a saved connection after restarting TEM. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
+| Tabs and search | Switch between local terminals and SSH hosts. Each tab keeps its own output, search results and transfer queue. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
 | SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
 
@@ -119,6 +120,13 @@ to use the local terminal. To authenticate again, choose **重新连接**
 (Reconnect) or press `Ctrl+Shift+H`. TEM checks the host key and starts a new
 session with an empty terminal. It never replays commands from the previous
 session.
+
+## Switch sessions and search output
+
+- Choose **+** in the tab bar or press `Ctrl+Shift+T` to open a local terminal. Connect to another SSH host from there.
+- Click a tab or use `Ctrl+Tab` and `Ctrl+Shift+Tab` to cycle forward and backward. Check the account and host in the status bar before typing.
+- Press `Ctrl+Shift+F` to find literal text in the active terminal and its scrollback. Search ignores case. Enter and Shift+Enter move between matches. Esc returns focus to the terminal.
+- Choose **×** on a tab or press `Ctrl+Shift+W` to close the active tab. Its session and transfers stop. Other tabs keep running. Closing the last tab closes the window.
 
 ## Browse local and remote files
 

@@ -172,6 +172,7 @@ impl Tem {
             .map(|old| std::mem::take(&mut old.transfers))
             .unwrap_or_default();
         transfers.stop();
+        self.find = None;
         self.remote = Some(Remote {
             target,
             screen: Screen::new(grid),
@@ -189,6 +190,7 @@ impl Tem {
     }
 
     pub(crate) fn return_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = None;
         self.remote.take();
         self.composition = Composition::default();
         self.scroll_rows = 0.;

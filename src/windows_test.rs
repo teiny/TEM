@@ -121,6 +121,7 @@ fn desktop_round_trip() {
                     }
                 }
                 println!("Final step {step}");
+                crate::workspace::desktop_test::exercise(cx).await;
                 handle.update(cx, |_,window,_| window.remove_window()).unwrap();
             }).detach();
         });
