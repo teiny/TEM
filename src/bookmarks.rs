@@ -7,6 +7,7 @@ mod store;
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
+    i18n::tr,
     ssh::Endpoint,
 };
 use gpui::{
@@ -146,7 +147,7 @@ impl BookmarkDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 SSH 私钥".into()),
+            prompt: Some(tr("选择 SSH 私钥", "Choose SSH Private Key").into()),
         });
         self.picker = Some(cx.spawn(async move |view, cx| {
             let paths = paths.await;
@@ -154,7 +155,12 @@ impl BookmarkDialog {
                 match paths {
                     Ok(Ok(Some(mut files))) => this.draft.key_path = files.pop(),
                     Ok(Ok(None)) => return,
-                    _ => this.error = Some("无法打开文件选择器。"),
+                    _ => {
+                        this.error = Some(tr(
+                            "无法打开文件选择器。",
+                            "Could not open the file picker.",
+                        ))
+                    }
                 }
                 cx.notify();
             });
@@ -166,13 +172,19 @@ impl BookmarkDialog {
             return;
         };
         let error = if self.draft.name.trim().is_empty() {
-            "请输入书签名称。"
+            tr("请输入书签名称。", "Enter a bookmark name.")
         } else if Endpoint::parse(&self.draft.address).is_err() {
-            "请检查主机名或 IP 和端口。"
+            tr(
+                "请检查主机名或 IP 和端口。",
+                "Check the hostname or IP address and port.",
+            )
         } else if self.draft.username.trim().is_empty() {
-            "请输入用户名。"
+            tr("请输入用户名。", "Enter a username.")
         } else if book.save(index, self.draft.clone()).is_err() {
-            "无法保存，请检查输入或重新打开书签。"
+            tr(
+                "无法保存，请检查输入或重新打开书签。",
+                "Could not save. Check your entries or reopen Host Bookmarks.",
+            )
         } else {
             self.query.clear();
             self.list(cx);
@@ -195,7 +207,10 @@ impl BookmarkDialog {
         if book.remove(i).is_ok() {
             self.list(cx);
         } else {
-            self.error = Some("无法删除，请重新打开书签。");
+            self.error = Some(tr(
+                "无法删除，请重新打开书签。",
+                "Could not delete. Reopen Host Bookmarks and try again.",
+            ));
             cx.notify();
         }
     }
@@ -250,18 +265,23 @@ fn button(label: &'static str, primary: bool) -> Stateful<Div> {
 impl BookmarkDialog {
     fn listing(&self, cx: &mut Context<Self>) -> Div {
         let Some(book) = &self.book else {
-            return div()
-                .text_color(rgb(0xf48771))
-                .child("无法读取书签，请检查本地数据目录。");
+            return div().text_color(rgb(0xf48771)).child(tr(
+                "无法读取书签，请检查本地数据目录。",
+                "Could not read bookmarks. Check the local data folder.",
+            ));
         };
         let mut body = div().flex().flex_col().gap_2().child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(self.field(Field::Query, "搜索名称、地址或用户", cx))
+                .child(self.field(
+                    Field::Query,
+                    tr("搜索名称、地址或用户", "Search by name, host or user"),
+                    cx,
+                ))
                 .child(
-                    button("新建", true)
+                    button(tr("新建", "New"), true)
                         .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
                 ),
         );
@@ -269,9 +289,12 @@ impl BookmarkDialog {
         if count == 0 {
             return body.child(div().p_3().text_color(rgb(MUTED)).child(
                 if book.items().is_empty() {
-                    "新建书签，以便下次快速连接。"
+                    tr(
+                        "新建书签，以便下次快速连接。",
+                        "Create a bookmark to connect faster next time.",
+                    )
                 } else {
-                    "没有匹配的书签。"
+                    tr("没有匹配的书签。", "No matching bookmarks.")
                 },
             ));
         }
@@ -326,13 +349,17 @@ impl BookmarkDialog {
                                                 .child(target),
                                         ),
                                 )
-                                .child(button("编辑", false).on_click(move |_, _, cx| {
-                                    let _ = edit.update(cx, |this, cx| this.edit(Some(i), cx));
-                                }))
-                                .child(button("删除", false).on_click(move |_, _, cx| {
-                                    let _ =
-                                        delete.update(cx, |this, cx| this.confirm_remove(i, cx));
-                                })),
+                                .child(button(tr("编辑", "Edit"), false).on_click(
+                                    move |_, _, cx| {
+                                        let _ = edit.update(cx, |this, cx| this.edit(Some(i), cx));
+                                    },
+                                ))
+                                .child(button(tr("删除", "Delete"), false).on_click(
+                                    move |_, _, cx| {
+                                        let _ = delete
+                                            .update(cx, |this, cx| this.confirm_remove(i, cx));
+                                    },
+                                )),
                         )
                     })
                     .collect()
@@ -341,20 +368,26 @@ impl BookmarkDialog {
             .h(px(count.min(6) as f32 * 46.))
             .w_full(),
         );
-        body.child(
-            div()
-                .text_color(rgb(MUTED))
-                .text_size(px(12.))
-                .child("↑ ↓ 选择　Enter 连接　Esc 关闭"),
-        )
+        body.child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(tr(
+            "↑ ↓ 选择　Enter 连接　Esc 关闭",
+            "↑ ↓ Select   Enter Connect   Esc Close",
+        )))
     }
 
     fn editor(&self, cx: &mut Context<Self>) -> Div {
         let mut body = div().flex().flex_col().gap_2();
         for (field, label, hint) in [
-            (Field::Name, "名称", "书签名称"),
-            (Field::Address, "主机", "example.org:22"),
-            (Field::User, "用户", "SSH 用户名"),
+            (
+                Field::Name,
+                tr("名称", "Name"),
+                tr("书签名称", "Bookmark name"),
+            ),
+            (Field::Address, tr("主机", "Host"), "example.org:22"),
+            (
+                Field::User,
+                tr("用户", "User"),
+                tr("SSH 用户名", "SSH username"),
+            ),
         ] {
             body = body.child(
                 div()
@@ -372,33 +405,33 @@ impl BookmarkDialog {
                 .items_center()
                 .gap_2()
                 .child(
-                    button("选择私钥", false)
+                    button(tr("选择私钥", "Choose Key"), false)
                         .on_click(cx.listener(|this, _, _, cx| this.choose_key(cx))),
                 )
-                .when_some(self.draft.key_path.as_ref(), |row, path| {
+                .when(self.draft.key_path.is_some(), |row| {
                     row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_ellipsis_start()
-                            .child(path.display().to_string()),
-                    )
-                    .child(
-                        button("改用密码", false).on_click(cx.listener(|this, _, _, cx| {
-                            this.draft.key_path = None;
-                            cx.notify();
-                        })),
+                        button(tr("改用密码", "Use Password"), false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.draft.key_path = None;
+                                cx.notify();
+                            }),
+                        ),
                     )
                 })
                 .when(self.draft.key_path.is_none(), |row| {
-                    row.child("使用密码登录")
+                    row.child(tr("使用密码登录", "Password login"))
                 }),
         )
+        .when_some(self.draft.key_path.as_ref(), |body, path| {
+            body.child(div().truncate().text_ellipsis_start().child(path.display().to_string()))
+        })
         .child(
             div()
                 .text_color(rgb(MUTED))
-                .child("只保存连接参数和私钥路径，不保存密码或口令。"),
+                .child(tr(
+                    "只保存连接参数和私钥路径，不保存密码或口令。",
+                    "Bookmarks store connection details and the key path. Passwords and passphrases are never saved.",
+                )),
         )
     }
 }
@@ -406,38 +439,50 @@ impl BookmarkDialog {
 impl Render for BookmarkDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (title, body) = match self.mode {
-            Mode::List => ("主机书签", self.listing(cx)),
+            Mode::List => (tr("主机书签", "Host Bookmarks"), self.listing(cx)),
             Mode::Edit(index) => (
                 if index.is_some() {
-                    "编辑书签"
+                    tr("编辑书签", "Edit Bookmark")
                 } else {
-                    "新建书签"
+                    tr("新建书签", "New Bookmark")
                 },
                 self.editor(cx),
             ),
             Mode::Remove(index) => {
                 let item = &self.book.as_ref().unwrap().items()[index];
                 (
-                    "删除书签",
-                    div().child(format!("确定删除“{}”？", item.name)).child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child(format!("{}@{}", item.username, item.address)),
-                    ),
+                    tr("删除书签", "Delete Bookmark"),
+                    div()
+                        .child(tr(
+                            format!("确定删除“{}”？", item.name),
+                            format!("Delete “{}”?", item.name),
+                        ))
+                        .child(
+                            div()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{}@{}", item.username, item.address)),
+                        ),
                 )
             }
         };
         let actions = div()
             .flex()
+            .flex_wrap()
             .justify_end()
             .gap_2()
-            .child(button("取消", false).on_click(cx.listener(|this, _, _, cx| this.list(cx))))
+            .child(
+                button(tr("取消", "Cancel"), false)
+                    .on_click(cx.listener(|this, _, _, cx| this.list(cx))),
+            )
             .when(matches!(self.mode, Mode::Edit(_)), |d| {
-                d.child(button("保存", true).on_click(cx.listener(|this, _, _, cx| this.save(cx))))
+                d.child(
+                    button(tr("保存", "Save"), true)
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                )
             })
             .when(matches!(self.mode, Mode::Remove(_)), |d| {
                 d.child(
-                    button("确认删除", false)
+                    button(tr("确认删除", "Confirm Delete"), false)
                         .bg(rgb(0x993d34))
                         .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                             if event.click_count() == 1 {
@@ -488,7 +533,7 @@ impl Render for BookmarkDialog {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(title),
                                     )
-                                    .child(button("关闭", false).on_click(
+                                    .child(button(tr("关闭", "Close"), false).on_click(
                                         cx.listener(|this, _, w, cx| this.dismiss(None, w, cx)),
                                     )),
                             )

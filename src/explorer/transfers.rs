@@ -14,6 +14,7 @@ use super::{
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME},
+    i18n::tr,
     ssh::{Batch, Direction, RemoteShell, TransferError, TransferEvent},
 };
 
@@ -411,20 +412,23 @@ impl Tem {
     pub(crate) fn transfer_panel(&self, layout: &Layout, cx: &Context<Self>) -> Option<Div> {
         let queue = &self.remote.as_ref()?.transfers;
         let route = queue.route.as_ref()?;
-        let direction = match route.direction {
-            Direction::Upload => "上传",
-            Direction::Download => "下载",
+        let title = match route.direction {
+            Direction::Upload => tr("上传队列", "Uploads"),
+            Direction::Download => tr("下载队列", "Downloads"),
         };
         let destination = route.destination().label();
         let running = queue.is_running();
         let count = queue.items.len();
         let expanded = queue.expanded;
         let summary = if queue.conflict().is_some() && queue.cancel.is_some() {
-            "等待确认".into()
+            tr("等待确认", "Awaiting choice").into()
         } else if running {
             format!("{} / {count}", queue.finished)
         } else {
-            format!("成功 {} / {count}", queue.succeeded)
+            tr(
+                format!("成功 {} / {count}", queue.succeeded),
+                format!("{} / {count} done", queue.succeeded),
+            )
         };
         let header = div()
             .flex()
@@ -463,7 +467,7 @@ impl Tem {
                             .items_center()
                             .border_b_2()
                             .border_color(rgb(ACCENT))
-                            .child(format!("{direction}队列")),
+                            .child(title),
                     )
                     .child(
                         div()
@@ -483,7 +487,7 @@ impl Tem {
                             .truncate()
                             .text_ellipsis_start()
                             .text_color(rgb(0x999999))
-                            .child(format!("目标  {destination}")),
+                            .child(format!("{}  {destination}", tr("目标", "To"))),
                     )
                     .tooltip(move |_, cx| cx.new(|_| Hint(destination.clone())).into()),
             )
@@ -506,9 +510,9 @@ impl Tem {
                             }
                         }))
                         .child(if queue.cancel.is_some() {
-                            "取消传输"
+                            tr("取消传输", "Cancel")
                         } else {
-                            "正在取消…"
+                            tr("正在取消…", "Cancelling…")
                         }),
                 )
             })
@@ -582,7 +586,8 @@ fn button(label: &'static str, hint: &'static str, primary: bool) -> Stateful<Di
     div()
         .id(label)
         .flex_none()
-        .w(px(48.))
+        .min_w(px(48.))
+        .px_2()
         .h(px(22.))
         .rounded_sm()
         .cursor_pointer()
@@ -616,19 +621,21 @@ impl Item {
             .filter(|&n| n > 0)
             .map(|n| (self.bytes as f32 / n as f32).min(1.));
         let (label, color) = match self.state {
-            _ if conflict.is_some() => ("目标已存在".into(), 0xe7b777),
-            State::Committing => ("提交中".into(), 0x75beff),
-            State::Verifying => ("核实中".into(), 0x75beff),
-            State::Waiting => ("等待中".into(), 0x9d9d9d),
-            State::Copying if self.total == Some(self.bytes) => ("确认中".into(), 0x75beff),
+            _ if conflict.is_some() => (tr("目标已存在", "File exists").into(), 0xe7b777),
+            State::Committing => (tr("提交中", "Saving").into(), 0x75beff),
+            State::Verifying => (tr("核实中", "Verifying").into(), 0x75beff),
+            State::Waiting => (tr("等待中", "Queued").into(), 0x9d9d9d),
+            State::Copying if self.total == Some(self.bytes) => {
+                (tr("确认中", "Finalizing").into(), 0x75beff)
+            }
             State::Copying => (
                 progress.map_or_else(
-                    || "传输中".into(),
+                    || tr("传输中", "Transferring").into(),
                     |f| format!("{}%", (f * 100.).min(99.) as u8),
                 ),
                 0x75beff,
             ),
-            State::Finished(Ok(())) => ("已完成".into(), 0x73c991),
+            State::Finished(Ok(())) => (tr("已完成", "Done").into(), 0x73c991),
             State::Finished(Err(error)) => (message(error).into(), 0xe7b777),
         };
         let fraction = if self.state == State::Finished(Ok(())) {
@@ -702,9 +709,20 @@ impl Item {
             .when_some(conflict, |mut d, (_, reply)| {
                 for overwrite in [true, false] {
                     let action = if overwrite {
-                        button("覆盖", "仅替换此同名文件", false)
+                        button(
+                            tr("覆盖", "Overwrite"),
+                            tr("仅替换此同名文件", "Replace only this file"),
+                            false,
+                        )
                     } else {
-                        button("跳过", "保留目标文件，继续下一项", true)
+                        button(
+                            tr("跳过", "Skip"),
+                            tr(
+                                "保留目标文件，继续下一项",
+                                "Keep the existing file and continue",
+                            ),
+                            true,
+                        )
                     };
                     let reply = reply.clone();
                     let view = view.clone();
@@ -723,8 +741,22 @@ impl Item {
             })
             .when_some(recovery, |d, action| {
                 let control = match action {
-                    Recovery::Retry => button("重试", "仅重试此文件，使用原目录", false),
-                    Recovery::Verify => button("核实", "只读核对目标文件内容", false),
+                    Recovery::Retry => button(
+                        tr("重试", "Retry"),
+                        tr(
+                            "仅重试此文件，使用原目录",
+                            "Retry only this file using the original folders",
+                        ),
+                        false,
+                    ),
+                    Recovery::Verify => button(
+                        tr("核实", "Verify"),
+                        tr(
+                            "只读核对目标文件内容",
+                            "Check the destination file without changing it",
+                        ),
+                        false,
+                    ),
                 };
                 d.child(control.on_click(move |event, _, cx| {
                     if event.click_count() == 1 {
@@ -737,17 +769,17 @@ impl Item {
 
 fn message(error: TransferError) -> &'static str {
     match error {
-        TransferError::Exists => "已跳过",
-        TransferError::Changed => "目标已变",
-        TransferError::Unsupported => "不支持原子覆盖",
-        TransferError::InvalidName => "文件名无效",
-        TransferError::NotFile => "非普通文件",
-        TransferError::PermissionDenied => "权限不足",
-        TransferError::Disconnected => "已断开",
-        TransferError::Timeout => "传输超时",
-        TransferError::Cancelled => "已取消",
-        TransferError::Uncertain => "待核实",
-        TransferError::Other => "传输失败",
+        TransferError::Exists => tr("已跳过", "Skipped"),
+        TransferError::Changed => tr("目标已变", "Target changed"),
+        TransferError::Unsupported => tr("不支持原子覆盖", "Atomic overwrite unavailable"),
+        TransferError::InvalidName => tr("文件名无效", "Invalid name"),
+        TransferError::NotFile => tr("非普通文件", "Not a regular file"),
+        TransferError::PermissionDenied => tr("权限不足", "Access denied"),
+        TransferError::Disconnected => tr("已断开", "Disconnected"),
+        TransferError::Timeout => tr("传输超时", "Timed out"),
+        TransferError::Cancelled => tr("已取消", "Cancelled"),
+        TransferError::Uncertain => tr("待核实", "Needs verification"),
+        TransferError::Other => tr("传输失败", "Transfer failed"),
     }
 }
 

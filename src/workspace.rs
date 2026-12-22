@@ -195,7 +195,15 @@ impl Tem {
                 .text_size(px(19.))
                 .text_color(rgb(FOREGROUND))
                 .hover(|s| s.bg(rgb(0x383838)))
-                .tooltip(|_, cx| cx.new(|_| Hint("新建终端  Ctrl+Shift+T".into())).into())
+                .tooltip(|_, cx| {
+                    cx.new(|_| {
+                        Hint(
+                            crate::i18n::tr("新建终端  Ctrl+Shift+T", "New Terminal  Ctrl+Shift+T")
+                                .into(),
+                        )
+                    })
+                    .into()
+                })
                 .on_click(click(Action::New))
                 .child("+"),
         )

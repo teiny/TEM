@@ -19,7 +19,7 @@ fn local_listing_preserves_names_and_reports_access_errors() {
     assert_eq!(entries[1].size, Some(3));
     assert!(entries[1].transferable);
     assert_eq!(
-        local_message(io::ErrorKind::PermissionDenied.into()),
+        local_message(io::ErrorKind::PermissionDenied.into()).0,
         "没有权限读取此目录。"
     );
     let missing = local_directory(root.join("missing")).err().unwrap();

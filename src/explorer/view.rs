@@ -5,6 +5,7 @@ use super::{
 use crate::{
     PADDING, SHELL, Tem,
     frame::{self, ACCENT, BORDER, CHROME, FOREGROUND, MUTED, STATUS_HEIGHT},
+    i18n::tr,
     screen::{BACKGROUND, GridSize},
 };
 use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, px, rgb, uniform_list};
@@ -82,22 +83,39 @@ fn button(id: &'static str, kind: Icon, label: &'static str) -> Stateful<Div> {
 
 fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>) -> Stateful<Div> {
     let (kind, label, action) = match side {
-        Side::Local => (Icon::Upload, "上传", "上传到当前远程目录"),
-        Side::Remote => (Icon::Download, "下载", "下载到当前本地目录"),
+        Side::Local => (
+            Icon::Upload,
+            tr("上传", "Upload"),
+            tr("上传到当前远程目录", "Upload to the current remote folder"),
+        ),
+        Side::Remote => (
+            Icon::Download,
+            tr("下载", "Download"),
+            tr("下载到当前本地目录", "Download to the current local folder"),
+        ),
     };
     let hint = if enabled {
         action
     } else if selected {
-        "请先打开两端目录，并等待当前批次结束"
+        tr(
+            "请先打开两端目录，并等待当前批次结束",
+            "Open both folders and wait for the current batch to finish",
+        )
     } else if cfg!(target_os = "macos") {
-        "请选择普通文件，按住 ⌘ 或 Shift 可多选"
+        tr(
+            "请选择普通文件，按住 ⌘ 或 Shift 可多选",
+            "Select regular files. Hold ⌘ or Shift to select more",
+        )
     } else {
-        "请选择普通文件，按住 Ctrl 或 Shift 可多选"
+        tr(
+            "请选择普通文件，按住 Ctrl 或 Shift 可多选",
+            "Select regular files. Hold Ctrl or Shift to select more",
+        )
     };
     let color = if enabled { 0xffffff } else { MUTED };
     div()
         .id("transfer")
-        .w(px(56.))
+        .w(px(tr(56., 88.)))
         .h(px(22.))
         .ml_1()
         .flex_none()
@@ -172,7 +190,14 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                 let label = if available {
                     entry.name.clone()
                 } else {
-                    format!("{} · 仅支持 UTF-8 名称的普通文件", entry.name)
+                    format!(
+                        "{} · {}",
+                        entry.name,
+                        tr(
+                            "仅支持 UTF-8 名称的普通文件",
+                            "Only regular files with UTF-8 names can be transferred"
+                        )
+                    )
                 };
                 let listing = entries.clone();
                 div()
@@ -280,12 +305,18 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(if local { "本地" } else { "远程 · SFTP" }),
+                        .child(if local {
+                            tr("本地", "Local")
+                        } else {
+                            tr("远程 · SFTP", "SFTP")
+                        }),
                 )
                 .when(pane.error.is_none() && pane.pending.is_none(), |d| {
                     d.child(
                         div()
                             .ml_1()
+                            .min_w_0()
+                            .truncate()
                             .text_color(rgb(if pane.selected.is_empty() {
                                 MUTED
                             } else {
@@ -295,7 +326,8 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                             .child(if pane.selected.is_empty() {
                                 pane.entries.len().to_string()
                             } else {
-                                format!("已选 {}", pane.selected.len())
+                                let count = pane.selected.len();
+                                tr(format!("已选 {count}"), format!("{count} selected"))
                             }),
                     )
                 }),
@@ -313,20 +345,24 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
     }
     if local {
         header = header.child(
-            button("choose", Icon::Open, "选择本地目录")
-                .on_click(cx.listener(|tem, _, _, cx| tem.choose_directory(cx))),
+            button(
+                "choose",
+                Icon::Open,
+                tr("选择本地目录", "Choose Local Folder"),
+            )
+            .on_click(cx.listener(|tem, _, _, cx| tem.choose_directory(cx))),
         );
     }
     let path = pane.path.as_ref();
     if path.and_then(|p| p.parent()).is_some() {
         header = header.child(
-            button("up", Icon::Up, "上级目录")
+            button("up", Icon::Up, tr("上级目录", "Go Up One Level"))
                 .on_click(cx.listener(move |tem, _, _, cx| tem.parent_directory(side, cx))),
         );
     }
     header = header
         .child(
-            button("refresh", Icon::Refresh, "刷新目录")
+            button("refresh", Icon::Refresh, tr("刷新目录", "Refresh Folder"))
                 .on_click(cx.listener(move |tem, _, _, cx| tem.refresh_files(side, cx))),
         )
         .child(transfer_button(
@@ -360,15 +396,22 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                     .px_3()
                     .text_color(rgb(0xe7b777))
                     .text_size(px(12.))
-                    .child(format!("已略过 {} 个无效文件名", pane.skipped)),
+                    .child(tr(
+                        format!("已略过 {} 个无效文件名", pane.skipped),
+                        if pane.skipped == 1 {
+                            "Skipped one invalid file name".to_owned()
+                        } else {
+                            format!("Skipped {} invalid file names", pane.skipped)
+                        },
+                    )),
             )
         });
     if pane.pending.is_some() {
-        panel.child(note("正在读取目录…"))
-    } else if let Some(error) = pane.error {
-        panel.child(note(error).text_color(rgb(0xe7b777)))
+        panel.child(note(tr("正在读取目录…", "Loading folder…")))
+    } else if let Some((zh, en)) = pane.error {
+        panel.child(note(tr(zh, en)).text_color(rgb(0xe7b777)))
     } else if pane.entries.is_empty() {
-        panel.child(note("空目录"))
+        panel.child(note(tr("空目录", "Empty folder")))
     } else {
         panel.child(rows(pane, side, cx))
     }
@@ -400,28 +443,32 @@ impl Tem {
                 activity(
                     "files",
                     Icon::Files,
-                    "资源管理器  Ctrl+Shift+E",
+                    tr("资源管理器  Ctrl+Shift+E", "Explorer  Ctrl+Shift+E"),
                     self.files_open,
                 )
                 .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
             )
             .child(
-                activity("terminal", Icon::Terminal, "返回终端", !self.files_open).on_click(
-                    cx.listener(|tem, _, w, cx| {
-                        if tem.files_open {
-                            tem.toggle_files(w, cx);
-                        } else {
-                            w.focus(&tem.focus, cx);
-                        }
-                    }),
-                ),
+                activity(
+                    "terminal",
+                    Icon::Terminal,
+                    tr("返回终端", "Focus Terminal"),
+                    !self.files_open,
+                )
+                .on_click(cx.listener(|tem, _, w, cx| {
+                    if tem.files_open {
+                        tem.toggle_files(w, cx);
+                    } else {
+                        w.focus(&tem.focus, cx);
+                    }
+                })),
             )
             .when(self.remote.is_none(), |d| {
                 d.child(
                     activity(
                         "bookmarks",
                         Icon::Bookmark,
-                        "主机书签  Ctrl+Shift+B",
+                        tr("主机书签  Ctrl+Shift+B", "Host Bookmarks  Ctrl+Shift+B"),
                         self.bookmarks.is_some(),
                     )
                     .on_click(cx.listener(|tem, _, window, cx| tem.open_bookmarks(window, cx))),
@@ -431,7 +478,7 @@ impl Tem {
 
     pub(crate) fn terminal_tab(&self) -> Div {
         let name = if self.remote.is_some() {
-            "SSH 终端"
+            tr("SSH 终端", "SSH Terminal")
         } else {
             SHELL
         };
@@ -483,7 +530,7 @@ impl Tem {
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child("远程 · SFTP"),
+                        .child(tr("远程 · SFTP", "Remote · SFTP")),
                 )
                 .when(remote.is_none_or(|r| r.ended()), |d| {
                     d.child(
@@ -501,14 +548,14 @@ impl Tem {
                             .text_color(rgb(0xffffff))
                             .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
                             .child(if remote.is_some() {
-                                "重新连接 SSH"
+                                tr("重新连接 SSH", "Reconnect SSH")
                             } else {
-                                "连接 SSH"
+                                tr("连接 SSH", "Connect to SSH Host")
                             }),
                     )
                 })
                 .when(remote.is_some_and(|r| !r.ended()), |d| {
-                    d.child(note("正在打开 SSH…"))
+                    d.child(note(tr("正在打开 SSH…", "Connecting to SSH…")))
                 })
                 .into_any_element(),
         };
@@ -541,10 +588,14 @@ impl Tem {
                     .items_center()
                     .justify_between()
                     .text_size(px(12.))
-                    .child("资源管理器")
+                    .child(tr("资源管理器", "Explorer"))
                     .child(
-                        button("close-files", Icon::Close, "收起侧栏  Ctrl+Shift+E")
-                            .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
+                        button(
+                            "close-files",
+                            Icon::Close,
+                            tr("收起侧栏  Ctrl+Shift+E", "Hide Side Bar  Ctrl+Shift+E"),
+                        )
+                        .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
                     ),
             )
             .child(section(

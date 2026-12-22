@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::{
     Tem,
     host_dialog::LoginTarget,
+    i18n::tr,
     input::Composition,
     screen::{GridSize, Screen},
     ssh::{RemoteShell, ShellEnd, ShellEvent},
@@ -93,9 +94,9 @@ impl Remote {
 
     pub fn status(&self) -> String {
         let label = match self.state {
-            State::Opening => "正在打开",
-            State::Running => "已连接",
-            State::Ended(_) => "已断开",
+            State::Opening => tr("正在打开", "Connecting"),
+            State::Running => tr("已连接", "Connected"),
+            State::Ended(_) => tr("已断开", "Disconnected"),
         };
         format!("{label}  {}@{}", self.target.username, self.target.address)
     }
@@ -105,11 +106,22 @@ impl Remote {
             return None;
         };
         Some(match reason {
-            ShellEnd::Disconnected => "SSH 连接已中断".into(),
-            ShellEnd::Exited(code) => format!("远程 Shell 已退出，退出码 {code}"),
-            ShellEnd::PtyDenied => "服务器拒绝分配终端".into(),
-            ShellEnd::ShellDenied => "服务器拒绝启动 Shell".into(),
-            ShellEnd::Timeout => "打开远程终端超时".into(),
+            ShellEnd::Disconnected => tr("SSH 连接已中断", "SSH connection lost").into(),
+            ShellEnd::Exited(code) => tr(
+                format!("远程 Shell 已退出，退出码 {code}"),
+                format!("Remote shell exited with code {code}"),
+            ),
+            ShellEnd::PtyDenied => tr(
+                "服务器拒绝分配终端",
+                "Server refused to allocate a terminal",
+            )
+            .into(),
+            ShellEnd::ShellDenied => {
+                tr("服务器拒绝启动 Shell", "Server refused to open a shell").into()
+            }
+            ShellEnd::Timeout => {
+                tr("打开远程终端超时", "Timed out opening the remote terminal").into()
+            }
         })
     }
 }
@@ -233,7 +245,7 @@ impl Tem {
                         .text_color(rgb(0xd4d4d4))
                         .hover(|s| s.bg(rgb(0x383838)))
                         .on_click(cx.listener(|this, _, w, cx| this.return_local(w, cx)))
-                        .child("返回本地"),
+                        .child(tr("返回本地", "Local Terminal")),
                 )
                 .child(
                     div()
@@ -246,7 +258,7 @@ impl Tem {
                         .hover(|s| s.bg(rgb(0x1177bb)))
                         .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|this, _, w, cx| this.open_host_dialog(w, cx)))
-                        .child("重新连接"),
+                        .child(tr("重新连接", "Reconnect")),
                 ),
         )
     }

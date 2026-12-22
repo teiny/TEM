@@ -15,6 +15,7 @@ use gpui::{Context, PathPromptOptions, Task, Window};
 
 use crate::{
     Tem,
+    i18n::tr,
     ssh::{FileError, RemoteListing},
 };
 
@@ -130,26 +131,63 @@ impl From<RemoteListing> for Directory {
     }
 }
 
-fn local_message(error: io::Error) -> &'static str {
+// A listing can finish on a worker thread or survive a language switch.
+// Pick the translation when the panel renders.
+type DirectoryMessage = (&'static str, &'static str);
+
+fn local_message(error: io::Error) -> DirectoryMessage {
     match error.kind() {
-        io::ErrorKind::PermissionDenied => "没有权限读取此目录。",
-        io::ErrorKind::NotFound => "目录不存在，请返回上级。",
-        io::ErrorKind::NotADirectory => "此路径不是目录。",
-        _ => "无法读取目录，请重新选择。",
+        io::ErrorKind::PermissionDenied => (
+            "没有权限读取此目录。",
+            "You don’t have permission to read this folder.",
+        ),
+        io::ErrorKind::NotFound => (
+            "目录不存在，请返回上级。",
+            "Folder not found. Go up one level.",
+        ),
+        io::ErrorKind::NotADirectory => ("此路径不是目录。", "This path is not a folder."),
+        _ => (
+            "无法读取目录，请重新选择。",
+            "Can’t read this folder. Choose another folder.",
+        ),
     }
 }
 
-fn remote_message(error: FileError) -> &'static str {
+fn remote_message(error: FileError) -> DirectoryMessage {
     match error {
-        FileError::ChannelDenied => "服务器限制并发通道。可另开连接使用 SFTP，当前终端仍可用。",
-        FileError::Unsupported => "服务器未启用 SFTP。当前 SSH 终端仍可用。",
-        FileError::PermissionDenied => "没有权限读取此远程目录。",
-        FileError::NotFound => "远程目录不存在，请返回上级。",
-        FileError::NotDirectory => "此远程路径不是目录。",
-        FileError::Disconnected => "SFTP 通道已断开，请刷新重试。",
-        FileError::Timeout => "读取远程目录超时，请刷新重试。",
-        FileError::TooLarge => "远程目录过大，文件列表超过 32 MiB。",
-        FileError::Other => "无法读取远程目录，请刷新重试。",
+        FileError::ChannelDenied => (
+            "服务器限制并发通道。可另开连接使用 SFTP，当前终端仍可用。",
+            "The server limits concurrent channels. Try another connection for SFTP. Your SSH terminal is still available.",
+        ),
+        FileError::Unsupported => (
+            "服务器未启用 SFTP。当前 SSH 终端仍可用。",
+            "SFTP is unavailable on this server. You can still use the SSH terminal.",
+        ),
+        FileError::PermissionDenied => (
+            "没有权限读取此远程目录。",
+            "You don’t have permission to read this remote folder.",
+        ),
+        FileError::NotFound => (
+            "远程目录不存在，请返回上级。",
+            "Remote folder not found. Go up one level.",
+        ),
+        FileError::NotDirectory => ("此远程路径不是目录。", "This remote path is not a folder."),
+        FileError::Disconnected => (
+            "SFTP 通道已断开，请刷新重试。",
+            "SFTP disconnected. Refresh to reconnect.",
+        ),
+        FileError::Timeout => (
+            "读取远程目录超时，请刷新重试。",
+            "Reading the remote folder timed out. Refresh to retry.",
+        ),
+        FileError::TooLarge => (
+            "远程目录过大，文件列表超过 32 MiB。",
+            "The remote file list exceeds 32 MiB.",
+        ),
+        FileError::Other => (
+            "无法读取远程目录，请刷新重试。",
+            "Can’t read this remote folder. Refresh to retry.",
+        ),
     }
 }
 
@@ -162,7 +200,7 @@ pub(super) struct Pane {
     selected: Rc<BTreeSet<usize>>,
     anchor: Option<usize>,
     folded: bool,
-    error: Option<&'static str>,
+    error: Option<DirectoryMessage>,
     // Dropping the pane cancels the callback and its SFTP receiver on disconnect.
     pending: Option<Task<()>>,
 }
@@ -331,7 +369,7 @@ impl Tem {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("选择本地目录".into()),
+            prompt: Some(tr("选择本地目录", "Choose Local Folder").into()),
         });
         cx.spawn(async move |view, cx| {
             let paths = paths.await;
@@ -347,7 +385,8 @@ impl Tem {
                     }
                     Ok(Ok(None)) => {}
                     _ => {
-                        this.local_files.error = Some("无法打开目录选择器。");
+                        this.local_files.error =
+                            Some(("无法打开目录选择器。", "Can’t open the folder picker."));
                         cx.notify();
                     }
                 }

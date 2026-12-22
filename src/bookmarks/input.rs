@@ -81,7 +81,10 @@ impl BookmarkDialog {
         };
         value.get(range.clone())?;
         if text.chars().any(char::is_control) || value.len() - range.len() + text.len() > 1024 {
-            self.error = Some("请使用较短的单行文本。");
+            self.error = Some(tr(
+                "请使用较短的单行文本。",
+                "Enter a shorter, single line of text.",
+            ));
             return None;
         }
         let inserted = range.start..range.start + text.len();

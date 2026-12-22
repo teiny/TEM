@@ -14,6 +14,7 @@ use gpui::{
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME},
+    i18n::tr,
     ssh::{Endpoint, Failure, HostStore, Probe, Prompt, Verified},
 };
 
@@ -410,135 +411,181 @@ impl Render for HostDialog {
         let title = match &self.state {
             State::Input => {
                 body = body
-                    .child("输入主机名或 IP，可选端口，默认 22。")
+                    .child(tr(
+                        "输入主机名或 IP，可选端口，默认 22。",
+                        "Enter a hostname or IP address. The port defaults to 22.",
+                    ))
                     .child(self.field(cx))
                     .when(self.invalid, |b| {
-                        b.child(
-                            div()
-                                .text_color(rgb(0xf48771))
-                                .child("请检查地址与端口，例如 [::1]:2222。"),
-                        )
+                        b.child(div().text_color(rgb(0xf48771)).child(tr(
+                            "请检查地址与端口，例如 [::1]:2222。",
+                            "Check the address and port, e.g. [::1]:2222.",
+                        )))
                     })
-                    .child(
-                        div()
-                            .text_color(rgb(0xababab))
-                            .child("先核验主机身份，核验通过后可继续登录。"),
-                    );
+                    .child(div().text_color(rgb(0xababab)).child(tr(
+                        "先核验主机身份，核验通过后可继续登录。",
+                        "Verify the host before logging in.",
+                    )));
                 actions = actions
                     .child(
-                        button("取消", false)
+                        button(tr("取消", "Cancel"), false)
                             .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                     )
                     .child(
-                        button("核验", true).on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                        button(tr("核验", "Verify"), true)
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                     );
-                "核验 SSH 主机"
+                tr("核验 SSH 主机", "Verify SSH Host")
             }
             State::Checking => {
                 actions = actions.child(
-                    button("取消", false).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                    button(tr("取消", "Cancel"), false)
+                        .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                 );
-                "正在核验 SSH 主机…"
+                tr("正在核验 SSH 主机…", "Verifying SSH host…")
             }
             State::Confirm(prompt) => {
                 body = body
-                    .child(format!("{}  ·  主机公钥指纹", prompt.algorithm))
+                    .child(format!(
+                        "{}  ·  {}",
+                        prompt.algorithm,
+                        tr("主机公钥指纹", "Host key fingerprint"),
+                    ))
                     .child(code(&prompt.fingerprint, columns))
-                    .child("请通过可信渠道核对完整指纹。只有一致时才信任并保存。")
+                    .child(tr(
+                        "请通过可信渠道核对完整指纹。只有一致时才信任并保存。",
+                        "Check the full fingerprint with a trusted source. Trust and save the key only if it matches.",
+                    ))
                     .child(
                         div()
                             .text_color(rgb(0xababab))
-                            .child("Esc 取消　Ctrl+Enter 信任并保存"),
+                            .child(tr(
+                                "Esc 取消　Ctrl+Enter 信任并保存",
+                                "Esc Cancel   Ctrl+Enter Trust and Save",
+                            )),
                     );
-                actions = actions
-                    .child(button("信任并保存", true).on_click(cx.listener(
-                        |this, event: &gpui::ClickEvent, _, cx| {
-                            // A double click on the previous screen must never grant trust.
-                            if event.click_count() == 1 {
-                                this.decide(true, cx);
-                            }
-                        },
-                    )))
-                    .child(
-                        button("拒绝", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
-                    );
-                "首次连接此 SSH 主机"
+                actions =
+                    actions
+                        .child(button(tr("信任并保存", "Trust and Save"), true).on_click(
+                            cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                                // A double click on the previous screen must never grant trust.
+                                if event.click_count() == 1 {
+                                    this.decide(true, cx);
+                                }
+                            }),
+                        ))
+                        .child(
+                            button(tr("拒绝", "Reject"), false)
+                                .on_click(cx.listener(|this, _, _, cx| this.decide(false, cx))),
+                        );
+                tr("首次连接此 SSH 主机", "First Connection to This SSH Host")
             }
             State::Login => {
                 if self.reconnect {
-                    body = body.child("将建立新会话，之前的命令不会重放。请重新认证。");
+                    body = body.child(tr(
+                        "将建立新会话，之前的命令不会重放。请重新认证。",
+                        "Log in again to start a new session. Previous commands will not be replayed.",
+                    ));
                 }
                 body = body.child(self.login_fields(cx));
                 actions = actions
                     .child(
-                        button("取消", false)
+                        button(tr("取消", "Cancel"), false)
                             .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                     )
                     .child(
-                        button("登录", true)
+                        button(tr("登录", "Log In"), true)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_login(cx))),
                     );
                 if self.reconnect {
-                    "重新连接 SSH"
+                    tr("重新连接 SSH", "Reconnect to SSH Host")
                 } else {
-                    "SSH 登录"
+                    tr("SSH 登录", "SSH Login")
                 }
             }
             State::Authenticating => {
                 actions = actions.child(
-                    button("取消", false).on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
+                    button(tr("取消", "Cancel"), false)
+                        .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                 );
-                "正在核对主机并登录…"
+                tr("正在核对主机并登录…", "Verifying host and logging in…")
             }
             State::Done(status) => {
                 let message = match status {
-                    Ok(Verified::Saved) => "已保存主机公钥。下次连接时会自动核对。",
-                    Ok(Verified::Matched) => "主机公钥与已保存的记录一致。",
-                    Err(Failure::Rejected) => "已拒绝本次连接，未保存公钥。",
-                    Err(Failure::Storage) => {
-                        "无法读取或安全保存主机记录，已阻止连接。请检查本地数据目录。"
-                    }
-                    Err(Failure::Timeout) => "等待核验超时，已断开连接。",
-                    Err(Failure::Certificate) => "暂不支持 SSH 主机证书，已阻止连接。",
-                    Err(Failure::Connection) => "无法完成 SSH 握手。请检查目标地址、端口和网络。",
-                    Err(Failure::Untrusted) => "主机记录已丢失。请返回并重新核验主机身份。",
-                    Err(Failure::Authentication | Failure::KeyFile | Failure::PrivateKey) => {
-                        "登录失败。请重新核验后重试。"
-                    }
+                    Ok(Verified::Saved) => tr(
+                        "已保存主机公钥。下次连接时会自动核对。",
+                        "Host key saved. TEM will check it automatically next time.",
+                    ),
+                    Ok(Verified::Matched) => tr(
+                        "主机公钥与已保存的记录一致。",
+                        "The host key matches the saved key.",
+                    ),
+                    Err(Failure::Rejected) => tr(
+                        "已拒绝本次连接，未保存公钥。",
+                        "Connection rejected. No key was saved.",
+                    ),
+                    Err(Failure::Storage) => tr(
+                        "无法读取或安全保存主机记录，已阻止连接。请检查本地数据目录。",
+                        "Connection blocked. TEM could not read or safely save the host key. Check the local data folder.",
+                    ),
+                    Err(Failure::Timeout) => tr(
+                        "等待核验超时，已断开连接。",
+                        "Verification timed out. The connection was closed.",
+                    ),
+                    Err(Failure::Certificate) => tr(
+                        "暂不支持 SSH 主机证书，已阻止连接。",
+                        "Connection blocked. TEM does not support SSH host certificates yet.",
+                    ),
+                    Err(Failure::Connection) => tr(
+                        "无法完成 SSH 握手。请检查目标地址、端口和网络。",
+                        "SSH handshake failed. Check the address, port and network.",
+                    ),
+                    Err(Failure::Untrusted) => tr(
+                        "主机记录已丢失。请返回并重新核验主机身份。",
+                        "The saved host key is missing. Go back and verify the host again.",
+                    ),
+                    Err(Failure::Authentication | Failure::KeyFile | Failure::PrivateKey) => tr(
+                        "登录失败。请重新核验后重试。",
+                        "Login failed. Verify the host again and retry.",
+                    ),
                     Err(Failure::Changed { saved, received }) => {
                         body = body
-                            .child("已保存的指纹")
+                            .child(tr("已保存的指纹", "Saved fingerprint"))
                             .child(code(saved, columns))
-                            .child("本次收到的指纹")
+                            .child(tr("本次收到的指纹", "Received fingerprint"))
                             .child(code(received, columns));
-                        "主机公钥已变化，已阻止连接。请联系管理员核对，原记录未更改。"
+                        tr(
+                            "主机公钥已变化，已阻止连接。请联系管理员核对，原记录未更改。",
+                            "Connection blocked because the host key changed. Contact your administrator to verify the new key. The saved key is unchanged.",
+                        )
                     }
                 };
                 body = body.child(message);
                 actions = actions
-                    .child(
-                        button("返回", false).on_click(cx.listener(|this, _, _, cx| {
+                    .child(button(tr("返回", "Back"), false).on_click(cx.listener(
+                        |this, _, _, cx| {
                             this.state = State::Input;
                             this.selection = 0..this.address.len();
                             cx.notify();
-                        })),
-                    )
+                        },
+                    )))
                     .child(
-                        button("关闭", status.is_err())
+                        button(tr("关闭", "Close"), status.is_err())
                             .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                     )
                     .when(status.is_ok(), |line| {
                         line.child(
-                            button("继续登录", true)
+                            button(tr("继续登录", "Continue to Login"), true)
                                 .on_click(cx.listener(|this, _, _, cx| this.open_login(cx))),
                         )
                     });
                 match status {
-                    Ok(_) => "SSH 主机核验通过",
-                    Err(Failure::Changed { .. }) => "警告 · 主机密钥已变化",
-                    Err(Failure::Rejected) => "已取消核验",
-                    Err(_) => "SSH 主机核验失败",
+                    Ok(_) => tr("SSH 主机核验通过", "SSH Host Verified"),
+                    Err(Failure::Changed { .. }) => {
+                        tr("警告 · 主机密钥已变化", "Warning · Host Key Changed")
+                    }
+                    Err(Failure::Rejected) => tr("已取消核验", "Verification Cancelled"),
+                    Err(_) => tr("SSH 主机核验失败", "SSH Host Verification Failed"),
                 }
             }
         };

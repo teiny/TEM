@@ -2,6 +2,7 @@
 use crate::{
     Tem,
     explorer::{Hint, Icon, Layout, icon},
+    i18n::tr,
     screen::GridSize,
 };
 use gpui::{
@@ -132,8 +133,8 @@ impl Tem {
     fn connection_title(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
         let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
         let title = match &self.remote {
-            None => "连接到 SSH 主机".to_owned(),
-            Some(remote) if remote.ended() => "重新连接 SSH".to_owned(),
+            None => tr("连接到 SSH 主机", "Connect to SSH Host").to_owned(),
+            Some(remote) if remote.ended() => tr("重新连接 SSH", "Reconnect SSH").to_owned(),
             Some(remote) => format!("{}@{}", remote.target.username, remote.target.address),
         };
         let enabled = can_connect && self.host_dialog.is_none() && self.bookmarks.is_none();
@@ -236,8 +237,16 @@ impl Tem {
                                         d.cursor_pointer()
                                             .hover(|s| s.bg(rgb(0x353535)))
                                             .tooltip(|_, cx| {
-                                                cx.new(|_| Hint("切换侧栏  Ctrl+Shift+E".into()))
-                                                    .into()
+                                                cx.new(|_| {
+                                                    Hint(
+                                                        tr(
+                                                            "切换侧栏  Ctrl+Shift+E",
+                                                            "Toggle Sidebar  Ctrl+Shift+E",
+                                                        )
+                                                        .into(),
+                                                    )
+                                                })
+                                                .into()
                                             })
                                             .on_click(
                                                 cx.listener(|tem, _, w, cx| {
@@ -275,7 +284,9 @@ impl Tem {
         let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
         let status = match &self.remote {
             Some(remote) => remote.status(),
-            None if layout.tab && self.session.is_some() => "本地终端".to_owned(),
+            None if layout.tab && self.session.is_some() => {
+                tr("本地终端", "Local terminal").to_owned()
+            }
             None => self.status.clone(),
         };
         div()
@@ -305,8 +316,16 @@ impl Tem {
                         d.cursor_pointer()
                             .hover(|s| s.bg(rgb(0x026ec1)))
                             .tooltip(|_, cx| {
-                                cx.new(|_| Hint("连接 SSH 主机  Ctrl+Shift+H".into()))
-                                    .into()
+                                cx.new(|_| {
+                                    Hint(
+                                        tr(
+                                            "连接 SSH 主机  Ctrl+Shift+H",
+                                            "Connect to SSH Host  Ctrl+Shift+H",
+                                        )
+                                        .into(),
+                                    )
+                                })
+                                .into()
                             })
                             .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
                     })
@@ -320,7 +339,11 @@ impl Tem {
                         .cursor_pointer()
                         .flex_none()
                         .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)))
-                        .child(if self.files_open { "收起" } else { "文件" }),
+                        .child(if self.files_open {
+                            tr("收起", "Hide")
+                        } else {
+                            tr("文件", "Files")
+                        }),
                 )
             })
             .child(
@@ -340,7 +363,7 @@ impl Tem {
                         .px_2()
                         .hover(|s| s.bg(rgb(0x363636)))
                         .on_click(cx.listener(|tem, _, w, cx| tem.return_local(w, cx)))
-                        .child("断开"),
+                        .child(tr("断开", "Disconnect")),
                 )
             })
             .child(
@@ -349,5 +372,23 @@ impl Tem {
                     .child(format!("{} × {}", grid.cols, grid.rows)),
             )
             .when(grid.cols >= 42, |bar| bar.child("UTF-8"))
+            .child(
+                div()
+                    .id("language")
+                    .flex_none()
+                    .cursor_pointer()
+                    .px_1()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .hover(|s| s.bg(rgb(0x383838)))
+                    .tooltip(|_, cx| cx.new(|_| Hint(crate::i18n::hint().into())).into())
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        crate::i18n::toggle();
+                        window.refresh();
+                        cx.notify();
+                    }))
+                    .child(tr("EN", "中文")),
+            )
     }
 }

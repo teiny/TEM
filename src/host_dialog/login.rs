@@ -131,7 +131,10 @@ impl LoginForm {
                     self.invalid_secret = true;
                 }
             }
-            self.error = Some("请输入单行文本，不含换行或控制字符。");
+            self.error = Some(tr(
+                "请输入单行文本，不含换行或控制字符。",
+                "Enter one line without control characters.",
+            ));
             return;
         }
         let caret = range.start + text.len();
@@ -195,21 +198,27 @@ impl LoginForm {
             } else {
                 Field::Secret
             });
-            return Err("请修正被拒绝的输入后重试。");
+            return Err(tr(
+                "请修正被拒绝的输入后重试。",
+                "Correct the invalid input and try again.",
+            ));
         }
         if self.username.trim().is_empty() {
             self.focus(Field::Username);
-            return Err("请输入用户名。");
+            return Err(tr("请输入用户名。", "Enter a username."));
         }
         self.focus(Field::Secret);
         let credentials = if self.use_key {
             Credentials::PrivateKey {
-                path: self.path.clone().ok_or("请选择本地私钥文件。")?,
+                path: self.path.clone().ok_or(tr(
+                    "请选择本地私钥文件。",
+                    "Choose a local private key file.",
+                ))?,
                 passphrase: std::mem::take(&mut self.secret),
             }
         } else {
             if self.secret.is_empty() {
-                return Err("请输入密码。");
+                return Err(tr("请输入密码。", "Enter a password."));
             }
             Credentials::Password(std::mem::take(&mut self.secret))
         };
@@ -238,7 +247,7 @@ impl HostDialog {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 SSH 私钥".into()),
+            prompt: Some(tr("选择 SSH 私钥", "Choose SSH Private Key").into()),
         });
         self.task = Some(cx.spawn(async move |view, cx| {
             let paths = paths.await;
@@ -255,7 +264,12 @@ impl HostDialog {
                         this.login.error = None;
                     }
                     Ok(Ok(None)) => return,
-                    _ => this.login.error = Some("无法打开文件选择器。"),
+                    _ => {
+                        this.login.error = Some(tr(
+                            "无法打开文件选择器。",
+                            "Could not open the file picker.",
+                        ))
+                    }
                 }
                 cx.notify();
             });
@@ -333,11 +347,26 @@ impl HostDialog {
     fn login_failed(&mut self, failure: Failure) {
         // Never interpolate server messages, filenames or parser diagnostics.
         let message = match failure {
-            Failure::Authentication => "认证未通过。请检查用户名和登录方式后重试。",
-            Failure::KeyFile => "无法读取私钥。请选择不超过 1 MiB 的本地文件。",
-            Failure::PrivateKey => "无法解锁私钥。请检查文件格式和私钥口令。",
-            Failure::Timeout => "登录超时。请检查网络后重试。",
-            Failure::Connection => "SSH 连接中断。请检查网络后重试。",
+            Failure::Authentication => tr(
+                "认证未通过。请检查用户名和登录方式后重试。",
+                "Authentication failed. Check the username and login method, then try again.",
+            ),
+            Failure::KeyFile => tr(
+                "无法读取私钥。请选择不超过 1 MiB 的本地文件。",
+                "Cannot read the private key. Choose a local file up to 1 MiB.",
+            ),
+            Failure::PrivateKey => tr(
+                "无法解锁私钥。请检查文件格式和私钥口令。",
+                "Cannot unlock the private key. Check its format and passphrase.",
+            ),
+            Failure::Timeout => tr(
+                "登录超时。请检查网络后重试。",
+                "Login timed out. Check your connection and try again.",
+            ),
+            Failure::Connection => tr(
+                "SSH 连接中断。请检查网络后重试。",
+                "SSH connection lost. Check your network and try again.",
+            ),
             _ => {
                 self.login = LoginForm::default();
                 self.state = State::Done(Err(failure));
@@ -452,7 +481,12 @@ impl HostDialog {
                 )
             })
             .when(value.is_empty(), |line| {
-                line.child(div().text_color(rgb(0x969696)).child(placeholder))
+                line.child(
+                    div()
+                        .truncate()
+                        .text_color(rgb(0x969696))
+                        .child(placeholder),
+                )
             })
             .child(display(&value[selection.end..]))
     }
@@ -472,50 +506,54 @@ impl HostDialog {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap_1()
-                    .child(method("密码", false, cx))
-                    .child(method("私钥", true, cx)),
+                    .child(method(tr("密码", "Password"), false, cx))
+                    .child(method(tr("私钥", "Private Key"), true, cx)),
             )
-            .child("用户名")
-            .child(self.login_field(Field::Username, "SSH 用户名", cx))
+            .child(tr("用户名", "Username"))
+            .child(self.login_field(Field::Username, tr("SSH 用户名", "SSH username"), cx))
             .when(key, |form| {
                 let file = self
                     .login
                     .path
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "未选择文件".into());
+                    .unwrap_or_else(|| tr("未选择文件", "No file selected").into());
                 form.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
-                            button("选择私钥", false)
+                            button(tr("选择私钥", "Choose Key"), false)
                                 .flex_none()
                                 .on_click(cx.listener(|this, _, _, cx| this.choose_key(cx))),
                         )
-                        .child(div().text_ellipsis_start().child(file)),
+                        .child(div().min_w_0().truncate().text_ellipsis_start().child(file)),
                 )
             })
-            .child(if key { "私钥口令" } else { "密码" })
+            .child(if key {
+                tr("私钥口令", "Key passphrase")
+            } else {
+                tr("密码", "Password")
+            })
             .child(self.login_field(
                 Field::Secret,
                 if key {
-                    "未加密时留空"
+                    tr("未加密时留空", "Leave blank if unencrypted")
                 } else {
-                    "输入密码"
+                    tr("输入密码", "Enter password")
                 },
                 cx,
             ))
             .when_some(self.login.error, |line, error| {
                 line.child(div().text_color(rgb(0xf48771)).child(error))
             })
-            .child(
-                div()
-                    .text_color(rgb(0xababab))
-                    .child("密码和私钥口令仅用于本次登录，不会保存。"),
-            )
+            .child(div().text_color(rgb(0xababab)).child(tr(
+                "密码和私钥口令仅用于本次登录，不会保存。",
+                "TEM uses your password or passphrase only for this login and never saves it.",
+            )))
     }
 }
 

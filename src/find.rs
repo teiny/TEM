@@ -17,6 +17,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     Tem,
     frame::{ACCENT, CHROME, FOREGROUND, MUTED},
+    i18n::tr,
     screen::Screen,
 };
 
@@ -357,7 +358,7 @@ impl Render for Find {
                     .child(self.query[range.end..].to_owned()),
             )
             .when(self.query.is_empty(), |d| {
-                d.child(div().text_color(rgb(MUTED)).child("查找"))
+                d.child(div().text_color(rgb(MUTED)).child(tr("查找", "Find")))
             });
         div()
             .absolute()

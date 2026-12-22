@@ -121,6 +121,15 @@ fn desktop_round_trip() {
                     }
                 }
                 println!("Final step {step}");
+                // Start from a fresh terminal and empty trust store in each language.
+                i18n::set_for_test(true);
+                let en = cx.open_window(frame::options("TEM · English test", bounds), |w, cx| {
+                    cx.new(|cx| Tem::new(w, cx))
+                }).await.unwrap();
+                host_dialog::desktop_test::exercise(en, cx).await;
+                en.update(cx, |_, w, _| w.remove_window()).unwrap();
+                println!("English first connection and SFTP round trip OK");
+                i18n::set_for_test(false);
                 crate::workspace::desktop_test::exercise(cx).await;
                 handle.update(cx, |_,window,_| window.remove_window()).unwrap();
             }).detach();

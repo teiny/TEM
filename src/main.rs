@@ -5,6 +5,7 @@ mod explorer;
 mod find;
 mod frame;
 mod host_dialog;
+mod i18n;
 mod input;
 mod pty;
 mod remote;
@@ -88,7 +89,13 @@ impl Tem {
                 .detach();
                 (Some(session), SHELL.to_owned())
             }
-            Err(error) => (None, format!("Cannot start {SHELL} · {error:#}")),
+            Err(error) => (
+                None,
+                i18n::tr(
+                    format!("无法启动 {SHELL} · {error:#}"),
+                    format!("Cannot start {SHELL} · {error:#}"),
+                ),
+            ),
         };
         cx.on_app_quit(|this, _| {
             this.host_dialog.take();
@@ -153,7 +160,10 @@ impl Tem {
                 if self.remote.is_none() {
                     self.composition = Composition::default();
                 }
-                self.status = format!("{SHELL} exited · {reason}");
+                self.status = i18n::tr(
+                    format!("{SHELL} 已退出 · {reason}"),
+                    format!("{SHELL} exited · {reason}"),
+                );
             }
         }
     }
@@ -323,6 +333,7 @@ fn main() {
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            i18n::init();
             let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
             let window = cx.open_window(frame::options("TEM", bounds), |window, cx| {
                 cx.new(|cx| workspace::Workspace::new(window, cx))
