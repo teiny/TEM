@@ -5,7 +5,7 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 The preview starts a local terminal with Windows PowerShell on Windows and the
 default shell on macOS and Linux. Windows is the first release target. CI builds
 all three platforms. The preview supports interactive SSH sessions with
-host verification, password or private key authentication and SFTP browsing.
+host verification, password or private key authentication and SFTP transfers.
 
 ## Build and run
 
@@ -90,22 +90,42 @@ The upper section starts in your home directory. Use the open-folder button
 to choose another local folder or drive. The lower section shows the SFTP
 working directory after SSH login. Click a directory to enter it, the up
 arrow to visit its parent, or the circular arrow to refresh. Click either
-section heading to collapse it. This preview supports read-only browsing.
+section heading to collapse it.
 
 The panel uses a separate SFTP channel on the current SSH connection.
 If the server rejects SFTP, limits additional channels or denies access to
 a directory, the error appears in the panel and the shell stays available.
-Closing the panel releases the file channel. Reconnecting starts a fresh
-remote listing. TEM skips invalid UTF-8 names and unsafe path components
-and shows how many were skipped.
+Closing the panel releases the channel after any active batch finishes.
+Reconnecting starts a fresh remote listing. TEM skips invalid UTF-8 names
+and unsafe path components and shows how many were skipped.
+
+## Transfer files over SFTP
+
+Open both the local and remote directories in the Explorer. Click a file
+to select it. Use Ctrl-click (Cmd-click on macOS) to toggle individual files
+or Shift-click to select a range. Directories and symbolic links are excluded.
+
+- Choose **上传** in the local section to upload to the current remote directory.
+- Choose **下载** in the remote section to download to the current local directory.
+
+TEM processes one batch at a time. The bottom panel shows the destination,
+byte counts and status for each file. Click its heading to collapse it and
+keep using the terminal. Browsing elsewhere does not change the destination.
+Choose **取消传输** to cancel the remaining work. Completed files stay in place.
+
+TEM skips existing targets and writes new files through temporary files.
+If a connection drops during a transfer, check the destination before
+resending anything marked **待核实**. An interrupted upload can leave a
+temporary `.tem-*.part` file on the server.
 
 ## Tests
 
 Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. Host
 verification and authentication tests use a loopback listener, ephemeral
 keys, generated credentials and a temporary store. An in-memory SFTP tree
-and an echo shell exercise concurrent directory reads, permission errors
-and channel restrictions without requiring an external server.
+and an echo shell exercise concurrent directory reads, batch round trips,
+cancellation, permission errors and channel restrictions without requiring
+an external server.
 
 On a Windows desktop, run the PowerShell and GPUI checks with
 `cargo test --locked --bin tem -- --ignored --skip vim_over_ssh --test-threads=1`.

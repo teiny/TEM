@@ -12,16 +12,71 @@ fn local_listing_preserves_names_and_reports_access_errors() {
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].name, "中文 目录");
     assert!(entries[0].directory);
+    assert!(!entries[0].transferable);
     let subdir = local_directory(entries[0].local_target.clone().unwrap()).unwrap();
     assert!(subdir.entries.is_empty());
     assert_eq!(subdir.path.parent(), Some(directory.path));
     assert_eq!(entries[1].size, Some(3));
+    assert!(entries[1].transferable);
     assert_eq!(
         local_message(io::ErrorKind::PermissionDenied.into()),
         "没有权限读取此目录。"
     );
     let missing = local_directory(root.join("missing")).err().unwrap();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn multi_selection_toggles_and_extends_only_regular_files() {
+    let mut pane = Pane {
+        entries: Rc::new(
+            (0..6)
+                .map(|i| Entry {
+                    name: format!("文件 {i}"),
+                    directory: i == 1,
+                    symlink: i == 3,
+                    transferable: i != 1 && i != 3,
+                    size: None,
+                    local_target: None,
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    };
+    pane.select(0, false, false);
+    pane.select(2, true, false);
+    assert_eq!(*pane.selected, BTreeSet::from([0, 2]));
+    pane.select(2, true, false);
+    assert_eq!(*pane.selected, BTreeSet::from([0]));
+    pane.select(4, false, false);
+    pane.select(0, false, true);
+    assert_eq!(*pane.selected, BTreeSet::from([0, 2, 4]));
+    pane.select(5, false, true);
+    assert_eq!(*pane.selected, BTreeSet::from([4, 5]));
+    pane.select(3, true, false);
+    pane.select(1, false, true);
+    assert_eq!(*pane.selected, BTreeSet::from([4, 5]));
+    pane.select(0, true, true);
+    assert_eq!(*pane.selected, BTreeSet::from([0, 2, 4, 5]));
+    pane.select(2, false, false);
+    assert_eq!(*pane.selected, BTreeSet::from([2]));
+}
+
+// The Linux fixture can create names containing invalid UTF-8 bytes.
+#[cfg(target_os = "linux")]
+#[test]
+fn lossy_local_labels_cannot_transfer_a_different_file() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join(OsStr::from_bytes(b"a\xff")), b"invalid").unwrap();
+    fs::write(root.join("a\u{fffd}"), b"valid").unwrap();
+    let entries = local_directory(root.to_owned()).unwrap().entries;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name, entries[1].name);
+    assert_eq!(entries.iter().filter(|e| e.transferable).count(), 1);
+    assert!(entries.iter().any(|e| e.transferable && e.size == Some(5)));
 }
 
 #[test]

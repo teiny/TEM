@@ -2,10 +2,11 @@
 use super::*;
 use crate::windows_test::visible;
 use gpui::{
-    AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, MouseButton, MouseDownEvent,
-    MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
+    AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, WindowHandle, point, px, size,
 };
 use std::{path::Path, time::Duration};
+use tokio::sync::oneshot;
 
 fn enter(tem: &mut Tem, side: Side, name: &str, cx: &mut Context<Tem>) {
     let pane = tem.pane_mut(side).unwrap();
@@ -18,11 +19,28 @@ fn enter(tem: &mut Tem, side: Side, name: &str, cx: &mut Context<Tem>) {
     tem.activate_entry(side, index, cx);
 }
 
-pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root: &Path) {
+pub(crate) async fn exercise(
+    handle: WindowHandle<Tem>,
+    cx: &mut AsyncApp,
+    root: &Path,
+    writing: oneshot::Receiver<()>,
+    resume: oneshot::Sender<()>,
+) {
     let local = root.join("中文");
     let child = local.join("子 目录");
     fs::create_dir_all(&child).unwrap();
     fs::write(child.join("本地 文件.txt"), b"test").unwrap();
+    let data: Vec<_> = (0..80_000).map(|n| n as u8).collect();
+    let batch: [(&str, &[u8]); 3] = [
+        ("app.toml", "测试内容\n".as_bytes()),
+        ("data 备份.bin", &data),
+        ("空文件.log", b""),
+    ];
+    for (name, bytes) in batch {
+        fs::write(local.join(name), bytes).unwrap();
+    }
+    let target = root.join("下载 目录");
+    fs::create_dir(&target).unwrap();
     let original = handle
         .update(cx, |tem, window, _| {
             assert!(!tem.files_open);
@@ -37,13 +55,14 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
             })
             .unwrap();
     };
-    let click = |cx: &mut AsyncApp, x, y| {
+    let click = |cx: &mut AsyncApp, x, y, modifiers| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
                 let position = point(px(x), px(y));
                 window.dispatch_event(
                     PlatformInput::MouseDown(MouseDownEvent {
                         position,
+                        modifiers,
                         button: MouseButton::Left,
                         click_count: 1,
                         ..Default::default()
@@ -53,15 +72,17 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
                 window.dispatch_event(
                     PlatformInput::MouseUp(MouseUpEvent {
                         position,
+                        modifiers,
                         button: MouseButton::Left,
                         click_count: 1,
-                        ..Default::default()
                     }),
                     cx,
                 );
             })
             .unwrap();
     };
+    let executor = cx.background_executor().clone();
+    let frame = || executor.timer(Duration::from_millis(100));
     let wait = async |cx: &mut AsyncApp, echo: &str| {
         for _ in 0..120 {
             cx.background_executor()
@@ -72,9 +93,11 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
                     let grid = tem.layout(window).grid;
                     let size = format!("{}x{}", grid.cols, grid.rows);
                     let text = visible(tem);
+                    let remote = tem.remote.as_ref().unwrap();
                     // The original size also appears in the initial login banner.
                     tem.local_files.pending.is_none()
-                        && tem.remote.as_ref().unwrap().files.pending.is_none()
+                        && remote.files.pending.is_none()
+                        && !remote.transfers.is_running()
                         && text
                             .rsplit_once("SIZE-")
                             .is_some_and(|(_, last)| last.starts_with(&size))
@@ -91,10 +114,8 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
     toggle(cx);
     wait(cx, "").await;
     // Hit the first local directory through the rendered list.
-    cx.background_executor()
-        .timer(Duration::from_millis(100))
-        .await;
-    click(cx, 105., 101.);
+    frame().await;
+    click(cx, 105., 101., Modifiers::none());
     handle
         .update(cx, |tem, window, cx| {
             assert!(tem.files_open && tem.layout(window).grid.cols < original.cols);
@@ -119,13 +140,99 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
         })
         .unwrap();
     wait(cx, "").await;
+    // Select the three files below the subdirectory, then use the upload button.
+    frame().await;
+    click(cx, 105., 125., Modifiers::none());
+    click(cx, 105., 149., Modifiers::control());
+    click(cx, 105., 173., Modifiers::control_shift());
     handle
-        .update(cx, |tem, _, cx| {
+        .update(cx, |tem, _, _| {
             assert_eq!(tem.local_files.path, Some(Location::Local(local)));
+            assert_eq!(tem.local_files.selected.len(), batch.len());
             assert_eq!(
                 tem.remote.as_ref().unwrap().files.path,
                 Some(Location::Remote("/".into()))
             );
+        })
+        .unwrap();
+    frame().await;
+    click(cx, 293., 50., Modifiers::none());
+    // Hold the second WRITE until the actual window displays progress and
+    // the SSH terminal receives an echo with the queue collapsed.
+    writing.await.unwrap();
+    frame().await;
+    let expanded = handle
+        .update(cx, |tem, w, _| {
+            assert!(
+                tem.remote
+                    .as_ref()
+                    .unwrap()
+                    .transfers
+                    .has_partial_progress()
+            );
+            tem.layout(w).queue_height
+        })
+        .unwrap();
+    click(cx, 400., 470., Modifiers::none());
+    handle
+        .update(cx, |tem, w, cx| {
+            assert!(tem.layout(w).queue_height < expanded);
+            tem.replace_text_in_range(None, "echo 传输中\r\n", w, cx);
+        })
+        .unwrap();
+    for _ in 0..30 {
+        frame().await;
+        if handle
+            .update(cx, |tem, _, _| visible(tem).contains("echo 传输中"))
+            .unwrap()
+        {
+            break;
+        }
+    }
+    click(cx, 400., 556., Modifiers::none());
+    frame().await;
+    handle
+        .update(cx, |tem, w, _| {
+            assert!(visible(tem).contains("echo 传输中"));
+            assert_eq!(tem.layout(w).queue_height, expanded);
+            assert!(
+                tem.remote
+                    .as_ref()
+                    .unwrap()
+                    .transfers
+                    .has_partial_progress()
+            );
+        })
+        .unwrap();
+    resume.send(()).unwrap();
+    wait(cx, "").await;
+    handle
+        .update(cx, |tem, _, cx| {
+            let remote = tem.remote.as_mut().unwrap();
+            assert!(remote.transfers.all_succeeded());
+            for (name, _) in batch {
+                let files = &mut remote.files;
+                let index = files.entries.iter().position(|e| e.name == name).unwrap();
+                files.select(index, true, false);
+            }
+            assert_eq!(remote.files.selected.len(), batch.len());
+            tem.browse(Location::Local(target.clone()), cx);
+        })
+        .unwrap();
+    wait(cx, "").await;
+    frame().await;
+    click(cx, 293., 320., Modifiers::none());
+    wait(cx, "").await;
+    for (name, bytes) in batch {
+        assert_eq!(fs::read(target.join(name)).unwrap(), bytes);
+    }
+    println!("SFTP desktop batch upload and download preserved all three files");
+    handle
+        .update(cx, |tem, _, cx| {
+            assert_eq!(tem.local_files.entries.len(), batch.len());
+            let remote = tem.remote.as_mut().unwrap();
+            assert!(remote.transfers.all_succeeded());
+            remote.transfers = Default::default();
             enter(tem, Side::Remote, "受限", cx);
         })
         .unwrap();
@@ -160,7 +267,7 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp, root:
             tem.replace_text_in_range(None, "overlay-input", window, cx);
         })
         .unwrap();
-    click(cx, 420., 160.);
+    click(cx, 420., 160., Modifiers::none());
     handle
         .update(cx, |tem, window, cx| {
             assert!(!tem.files_open);

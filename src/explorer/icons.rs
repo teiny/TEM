@@ -8,6 +8,8 @@ pub(super) enum Icon {
     File,
     Link,
     Up,
+    Upload,
+    Download,
     Refresh,
     Close,
     Right,
@@ -52,6 +54,16 @@ pub(super) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                 Icon::Up => {
                     line(4, 12, &[(12, 4), (20, 12)]);
                     line(12, 4, &[(12, 21)]);
+                }
+                Icon::Upload | Icon::Download => {
+                    let (tail, tip, wing) = if matches!(kind, Icon::Upload) {
+                        (16, 3, 9)
+                    } else {
+                        (3, 16, 10)
+                    };
+                    line(12, tail, &[(12, tip)]);
+                    line(6, wing, &[(12, tip), (18, wing)]);
+                    line(3, 16, &[(3, 21), (21, 21), (21, 16)]);
                 }
                 Icon::Refresh => {
                     line(20, 2, &[(20, 9), (13, 9)]);

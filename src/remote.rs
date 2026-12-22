@@ -21,6 +21,7 @@ pub(crate) struct Remote {
     pub screen: Screen,
     pub shell: RemoteShell,
     pub files: crate::explorer::Pane,
+    pub transfers: crate::explorer::Transfers,
     state: State,
     grid: GridSize,
     // Replacing the remote drops the receiver and all pending callbacks with it.
@@ -163,6 +164,7 @@ impl Tem {
             screen: Screen::new(grid),
             shell,
             files: Default::default(),
+            transfers: Default::default(),
             state: State::Opening,
             grid,
             _pump: pump,
@@ -182,14 +184,18 @@ impl Tem {
         cx.notify();
     }
 
-    pub(crate) fn disconnect_notice(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(crate) fn disconnect_notice(
+        &self,
+        queue_height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let message = self.remote.as_ref()?.notice()?;
         Some(
             div()
                 .absolute()
                 .left_0()
                 .right_0()
-                .bottom(px(crate::STATUS_HEIGHT))
+                .bottom(px(crate::STATUS_HEIGHT) + queue_height)
                 .occlude()
                 .flex()
                 .flex_wrap()

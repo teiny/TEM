@@ -198,7 +198,9 @@ impl server::Handler for Connection {
 }
 
 // Shared by the headless transport test and the Windows GPUI test.
-pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Receiver<()>) {
+pub(crate) fn desktop_server(
+    mut write_pause: Option<sftp::Pause>,
+) -> (String, &'static str, Zeroizing<String>, Receiver<()>) {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
     let address = socket.local_addr().unwrap().to_string();
@@ -228,7 +230,12 @@ pub(crate) fn desktop_server() -> (String, &'static str, Zeroizing<String>, Rece
             .enumerate()
             {
                 let (stream, _) = listener.accept().await.unwrap();
-                let handler = account.connection(terminal, Service::Browse(None));
+                let pause = if matches!(terminal, Terminal::Echo(1)) {
+                    write_pause.take()
+                } else {
+                    None
+                };
+                let handler = account.connection(terminal, Service::with_pauses(None, pause));
                 handler.account.contacted.store(false, Ordering::SeqCst);
                 let (_handle, session) = server::start_stream(config.clone(), stream, handler)
                     .await
@@ -262,7 +269,7 @@ async fn expect_output(events: &Receiver<ShellEvent>, expected: &str) {
 #[tokio::test]
 async fn shell_round_trip_resize_disconnect_and_fresh_login() {
     timeout(Duration::from_secs(20), async {
-        let (address, username, password, finished) = desktop_server();
+        let (address, username, password, finished) = desktop_server(None);
         let endpoint = Endpoint::parse(&address).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let store = HostStore::new(dir.path().to_owned());

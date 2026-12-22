@@ -4,9 +4,10 @@ pub(crate) mod desktop_test;
 mod icons;
 #[cfg(test)]
 mod tests;
+mod transfers;
 mod view;
 
-use std::{fs, io, path::PathBuf, rc::Rc};
+use std::{collections::BTreeSet, fs, io, path::PathBuf, rc::Rc};
 
 use gpui::{Context, PathPromptOptions, Task, Window};
 
@@ -15,6 +16,7 @@ use crate::{
     ssh::{FileError, RemoteListing},
 };
 
+pub(crate) use transfers::Transfers;
 pub(super) use view::Layout;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +59,7 @@ struct Entry {
     name: String,
     directory: bool,
     symlink: bool,
+    transferable: bool,
     size: Option<u64>,
     // Keep the original OS path even if its display name is lossy.
     local_target: Option<PathBuf>,
@@ -75,10 +78,13 @@ fn local_directory(path: PathBuf) -> io::Result<Directory> {
         let kind = file.file_type()?;
         let directory = kind.is_dir();
         let symlink = kind.is_symlink();
+        let name = file.file_name();
         entries.push(Entry {
-            name: file.file_name().to_string_lossy().into_owned(),
+            name: name.to_string_lossy().into_owned(),
             directory,
             symlink,
+            // A lossy display label might identify a different local file.
+            transferable: kind.is_file() && name.to_str().is_some(),
             size: if kind.is_file() {
                 file.metadata().ok().map(|m| m.len())
             } else {
@@ -109,6 +115,7 @@ impl From<RemoteListing> for Directory {
                 name: file.name,
                 directory: file.directory,
                 symlink: file.symlink,
+                transferable: file.regular && !file.directory && !file.symlink,
                 size: file.size,
             })
             .collect();
@@ -149,11 +156,39 @@ pub(super) struct Pane {
     entries: Rc<Vec<Entry>>,
     scroll: gpui::UniformListScrollHandle,
     skipped: usize,
-    selected: Option<usize>,
+    selected: Rc<BTreeSet<usize>>,
+    anchor: Option<usize>,
     folded: bool,
     error: Option<&'static str>,
     // Dropping the pane cancels the callback and its SFTP receiver on disconnect.
     pending: Option<Task<()>>,
+}
+
+impl Pane {
+    fn select(&mut self, index: usize, additive: bool, range: bool) {
+        if !self
+            .entries
+            .get(index)
+            .is_some_and(|entry| entry.transferable)
+        {
+            return;
+        }
+        if !additive {
+            self.selected = Rc::default();
+        }
+        let selected = Rc::make_mut(&mut self.selected);
+        if range {
+            let anchor = *self.anchor.get_or_insert(index);
+            selected.extend(
+                (anchor.min(index)..=anchor.max(index)).filter(|&i| self.entries[i].transferable),
+            );
+        } else if additive && selected.remove(&index) {
+            self.anchor = selected.last().copied();
+        } else {
+            selected.insert(index);
+            self.anchor = Some(index);
+        }
+    }
 }
 
 impl Tem {
@@ -264,7 +299,7 @@ impl Tem {
             return;
         };
         if !entry.directory && !entry.symlink {
-            pane.selected = Some(index);
+            pane.select(index, false, false);
             cx.notify();
             return;
         }

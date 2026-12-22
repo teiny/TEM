@@ -1,5 +1,5 @@
-//! Read-only browsing on a second channel of the authenticated SSH connection.
-use std::time::Duration;
+//! Directory browsing and transfers on a second channel of the authenticated SSH connection.
+use std::{sync::Arc, time::Duration};
 
 use async_channel::{Receiver, Sender};
 use russh::{ChannelMsg, client};
@@ -7,9 +7,9 @@ use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::{StatusCode, VERSION},
 };
-use tokio::time::timeout;
+use tokio::{task::JoinSet, time::timeout};
 
-use super::HostCheck;
+use super::{Batch, HostCheck, TransferError, TransferEvent, transfer};
 
 const MAX_LISTING_BYTES: usize = 32 * 1024 * 1024;
 
@@ -24,6 +24,7 @@ pub(crate) struct RemoteListing {
 pub(crate) struct RemoteEntry {
     pub name: String,
     pub directory: bool,
+    pub regular: bool,
     pub symlink: bool,
     pub size: Option<u64>,
 }
@@ -66,36 +67,87 @@ pub(super) enum Request {
     Close,
 }
 
-// This future lives inside the shell's I/O loop. Only dropping RemoteShell
-// closes the queue. Neither failed requests nor closing the panel end it.
-pub(super) async fn serve(connection: &client::Handle<HostCheck>, requests: &Receiver<Request>) {
-    let mut cached = None;
-    while let Ok(request) = requests.recv().await {
+pub(super) struct Transfer {
+    pub batch: Batch,
+    pub events: Sender<TransferEvent>,
+    pub cancelled: Receiver<()>,
+}
+
+// The shell owns the lifetime of this loop and of the active batch. SFTP
+// request IDs let a directory refresh share its channel with a file copy.
+pub(super) async fn serve(
+    connection: &client::Handle<HostCheck>,
+    requests: &Receiver<Request>,
+    transfers: &Receiver<Transfer>,
+) {
+    let mut cached: Option<Arc<RawSftpSession>> = None;
+    let mut active = JoinSet::new();
+    let mut closing = false;
+    loop {
+        let request = tokio::select! {
+            result = active.join_next(), if !active.is_empty() => {
+                if closing || !matches!(result, Some(Ok(true))) { cached = None; }
+                continue;
+            }
+            received = transfers.recv(), if active.is_empty() => {
+                let Ok(transfer) = received else { return };
+                let Transfer {batch, events, cancelled} = transfer;
+                if events.is_closed() { continue; }
+                if cached.is_none() {
+                    match open(connection, &events).await {
+                        Ok(client) => cached = Some(Arc::new(client)),
+                        Err(error) => {
+                            let reason = match error {
+                                FileError::Timeout => TransferError::Timeout,
+                                FileError::PermissionDenied => TransferError::PermissionDenied,
+                                _ => TransferError::Disconnected,
+                            };
+                            for index in 0..batch.names.len() {
+                                if events.send(TransferEvent::Finished { index, result: Err(reason) })
+                                    .await.is_err() { break; }
+                            }
+                            continue;
+                        }
+                    }
+                }
+                let client = cached.as_ref().unwrap().clone();
+                active.spawn(async move {
+                    transfer::run(&client, batch, &events, &cancelled).await
+                });
+                continue;
+            }
+            received = requests.recv() => {
+                let Ok(request) = received else { return };
+                request
+            }
+        };
         let Request::List { path, reply } = request else {
-            cached = None;
+            closing = true;
+            // A narrow overlay closes immediately after queuing its batch.
+            // Close and Transfer can be observed in either order.
+            if active.is_empty() && transfers.is_empty() {
+                cached = None;
+            }
             continue;
         };
         if reply.is_closed() {
             continue;
         }
-        // Finish the SSH channel-open handshake even if the panel closes:
-        // we need its channel id to release a late acceptance.
+        closing = false;
         let client = match cached.take() {
             Some(client) => client,
             None => match open(connection, &reply).await {
-                Ok(client) => client,
+                Ok(client) => Arc::new(client),
                 Err(err) => {
                     let _ = reply.try_send(Err(err));
                     continue;
                 }
             },
         };
-        // The UI drops the reply receiver when navigating away. Dropping
-        // RawSftpSession requests shutdown of its stream, including any
-        // open directory handle. Keep only healthy sessions for reuse.
         let result = tokio::select! {
             biased;
-            _ = reply.closed() => continue,
+            // Cancelling a listing must not discard the shared transfer channel.
+            _ = reply.closed(), if active.is_empty() => continue,
             result = timeout(Duration::from_secs(30), list(&client, path)) => {
                 result.unwrap_or(Err(FileError::Timeout))
             }
@@ -111,9 +163,9 @@ pub(super) async fn serve(connection: &client::Handle<HostCheck>, requests: &Rec
     }
 }
 
-async fn open(
+async fn open<T>(
     connection: &client::Handle<HostCheck>,
-    reply: &Sender<Result<RemoteListing, FileError>>,
+    reply: &Sender<T>,
 ) -> Result<RawSftpSession, FileError> {
     let limit = Duration::from_secs(10);
     let mut channel = timeout(limit, connection.channel_open_session())
@@ -226,6 +278,7 @@ async fn list(client: &RawSftpSession, path: String) -> Result<RemoteListing, Fi
             entries.push(RemoteEntry {
                 name,
                 directory: file.attrs.is_dir(),
+                regular: file.attrs.is_regular(),
                 symlink: file.attrs.is_symlink(),
                 size: file.attrs.size,
             });

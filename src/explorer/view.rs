@@ -7,6 +7,7 @@ use crate::{
     screen::{BACKGROUND, GridSize},
 };
 use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, px, rgb, uniform_list};
+use std::rc::Rc;
 
 const RAIL: f32 = 46.;
 const PANEL: f32 = 280.;
@@ -19,6 +20,7 @@ pub(crate) struct Layout {
     pub rail: bool,
     pub overlay: bool,
     pub tab: bool,
+    pub queue_height: Pixels,
     pub grid: GridSize,
 }
 
@@ -39,12 +41,13 @@ impl Layout {
             rail,
             tab,
             overlay,
+            queue_height: px(0.),
             grid: GridSize::fit(width, height),
         }
     }
 }
 
-struct Hint(String);
+pub(super) struct Hint(pub(super) String);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -78,6 +81,45 @@ fn button(id: &'static str, kind: Icon, label: &'static str) -> Stateful<Div> {
         .child(icon(kind, 16., 0xcccccc))
 }
 
+fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>) -> Stateful<Div> {
+    let (kind, label, action) = match side {
+        Side::Local => (Icon::Upload, "上传", "上传到当前远程目录"),
+        Side::Remote => (Icon::Download, "下载", "下载到当前本地目录"),
+    };
+    let hint = if enabled {
+        action
+    } else if selected {
+        "请先打开两端目录，并等待当前批次结束"
+    } else if cfg!(target_os = "macos") {
+        "请选择普通文件，按住 ⌘ 或 Shift 可多选"
+    } else {
+        "请选择普通文件，按住 Ctrl 或 Shift 可多选"
+    };
+    let color = if enabled { 0xffffff } else { MUTED };
+    div()
+        .id("transfer")
+        .w(px(56.))
+        .h(px(22.))
+        .ml_1()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap_1()
+        .rounded_sm()
+        .text_size(px(12.))
+        .text_color(rgb(color))
+        .bg(rgb(if enabled { 0x0e639c } else { 0x292929 }))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_owned())).into())
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(rgb(0x1177bb))).on_click(
+                cx.listener(move |tem, _, window, cx| tem.start_transfer(side, window, cx)),
+            )
+        })
+        .child(icon(kind, 15., color))
+        .child(label)
+}
+
 fn activity(id: &'static str, kind: Icon, label: &'static str, active: bool) -> Stateful<Div> {
     div()
         .id(id)
@@ -94,7 +136,7 @@ fn activity(id: &'static str, kind: Icon, label: &'static str, active: bool) -> 
         .child(icon(kind, 24., 0xf0f0f0))
 }
 
-fn size_label(bytes: u64) -> String {
+pub(super) fn size_label(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -112,7 +154,7 @@ fn size_label(bytes: u64) -> String {
 
 fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
     let entries = pane.entries.clone();
-    let selected = pane.selected;
+    let selected = pane.selected.clone();
     let view = cx.weak_entity();
     uniform_list("entries", entries.len(), move |range, _, _| {
         range
@@ -126,7 +168,14 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                     (Icon::File, 0x9cdcfe)
                 };
                 let view = view.clone();
-                let label = entry.name.clone();
+                let active = selected.contains(&index);
+                let available = entry.directory || entry.symlink || entry.transferable;
+                let label = if available {
+                    entry.name.clone()
+                } else {
+                    format!("{} · 仅支持 UTF-8 名称的普通文件", entry.name)
+                };
+                let listing = entries.clone();
                 div()
                     .id(("file", index))
                     .h(px(24.))
@@ -136,12 +185,29 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                     .pl(px(18.))
                     .pr_3()
                     .gap_2()
-                    .cursor_pointer()
-                    .when(selected == Some(index), |d| d.bg(rgb(0x04395e)))
-                    .hover(|s| s.bg(rgb(0x2a2d2e)))
+                    .when(available, |d| d.cursor_pointer())
+                    .when(!available, |d| d.opacity(0.6))
+                    .when(active, |d| d.bg(rgb(0x04395e)))
+                    .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
                     .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
-                    .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |tem, cx| tem.activate_entry(side, index, cx));
+                    .on_click(move |event, _, cx| {
+                        let modifiers = event.modifiers();
+                        let additive = modifiers.secondary(cx);
+                        let _ = view.update(cx, |tem, cx| {
+                            let Some(pane) = tem.pane_mut(side) else {
+                                return;
+                            };
+                            // A refresh can finish between painting a row and clicking it.
+                            if !Rc::ptr_eq(&listing, &pane.entries) {
+                                return;
+                            }
+                            if additive || modifiers.shift {
+                                pane.select(index, additive, modifiers.shift);
+                                cx.notify();
+                            } else {
+                                tem.activate_entry(side, index, cx);
+                            }
+                        });
                     })
                     .child(icon(kind, 16., color))
                     .child(
@@ -177,7 +243,7 @@ fn note(text: &'static str) -> Div {
     div().px_4().py_2().text_color(rgb(MUTED)).child(text)
 }
 
-fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
+fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl IntoElement {
     let local = side == Side::Local;
     let mut header = div()
         .h(px(30.))
@@ -189,6 +255,8 @@ fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
             div()
                 .id("section")
                 .h_full()
+                .min_w_0()
+                .overflow_hidden()
                 .pl_1()
                 .flex()
                 .flex_1()
@@ -219,9 +287,17 @@ fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
                     d.child(
                         div()
                             .ml_1()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(if pane.selected.is_empty() {
+                                MUTED
+                            } else {
+                                0x75beff
+                            }))
                             .text_size(px(11.))
-                            .child(pane.entries.len().to_string()),
+                            .child(if pane.selected.is_empty() {
+                                pane.entries.len().to_string()
+                            } else {
+                                format!("已选 {}", pane.selected.len())
+                            }),
                     )
                 }),
         );
@@ -249,10 +325,17 @@ fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
                 .on_click(cx.listener(move |tem, _, _, cx| tem.parent_directory(side, cx))),
         );
     }
-    header = header.child(
-        button("refresh", Icon::Refresh, "刷新目录")
-            .on_click(cx.listener(move |tem, _, _, cx| tem.refresh_files(side, cx))),
-    );
+    header = header
+        .child(
+            button("refresh", Icon::Refresh, "刷新目录")
+                .on_click(cx.listener(move |tem, _, _, cx| tem.refresh_files(side, cx))),
+        )
+        .child(transfer_button(
+            side,
+            !pane.selected.is_empty(),
+            enabled,
+            cx,
+        ));
     let panel = panel
         .flex_1()
         .child(header)
@@ -294,7 +377,15 @@ fn section(side: Side, pane: &Pane, cx: &Context<Tem>) -> impl IntoElement {
 
 impl Tem {
     pub(crate) fn layout(&self, window: &Window) -> Layout {
-        Layout::new(window.viewport_size(), self.files_open)
+        let mut size = window.viewport_size();
+        let queue_height = self
+            .remote
+            .as_ref()
+            .map_or(px(0.), |r| r.transfers.height(size.height));
+        size.height -= queue_height;
+        let mut layout = Layout::new(size, self.files_open);
+        layout.queue_height = queue_height;
+        layout
     }
 
     pub(crate) fn activity_bar(&self, cx: &Context<Self>) -> Div {
@@ -354,9 +445,13 @@ impl Tem {
 
     pub(crate) fn file_panel(&self, layout: &Layout, cx: &Context<Self>) -> Div {
         let remote = match self.remote.as_ref() {
-            Some(remote) if remote.active() => {
-                section(Side::Remote, &remote.files, cx).into_any_element()
-            }
+            Some(remote) if remote.active() => section(
+                Side::Remote,
+                &remote.files,
+                self.can_transfer(Side::Remote),
+                cx,
+            )
+            .into_any_element(),
             remote => div()
                 .flex_none()
                 .border_t_1()
@@ -430,7 +525,12 @@ impl Tem {
                             .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
                     ),
             )
-            .child(section(Side::Local, &self.local_files, cx))
+            .child(section(
+                Side::Local,
+                &self.local_files,
+                self.can_transfer(Side::Local),
+                cx,
+            ))
             .child(remote)
     }
 }

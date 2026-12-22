@@ -295,7 +295,8 @@ impl Render for Tem {
                                     .on_mouse_move(cx.listener(Self::drag))
                                     .on_scroll(cx.listener(Self::scroll))
                                     .child(terminal.size_full()),
-                            ),
+                            )
+                            .children(self.transfer_panel(&layout, cx)),
                     )
                     .when(layout.overlay, |d| d.child(self.file_panel(&layout, cx))),
             )
@@ -379,7 +380,7 @@ impl Render for Tem {
                             .when(grid.cols >= 42, |bar| bar.child("UTF-8")),
                     ),
             )
-            .children(self.disconnect_notice(cx))
+            .children(self.disconnect_notice(layout.queue_height, cx))
             .children(self.host_dialog.clone())
     }
 }

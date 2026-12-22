@@ -29,7 +29,9 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         press(cx, c);
     }
     let dir = tempfile::tempdir().unwrap();
-    let (address, username, password, finished) = desktop_server();
+    let (started, writing) = tokio::sync::oneshot::channel();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    let (address, username, password, finished) = desktop_server(Some((started, paused)));
     let replace = |cx: &mut AsyncApp, text: &str| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
@@ -103,7 +105,7 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         panic!("missing remote marker {marker}");
     };
     wait_remote(cx, "SESSION-1").await;
-    crate::explorer::desktop_test::exercise(handle, cx, dir.path()).await;
+    crate::explorer::desktop_test::exercise(handle, cx, dir.path(), writing, resume).await;
     let initial = handle
         .update(cx, |tem, window, cx| {
             assert!(tem.host_dialog.is_none() && tem.focus.is_focused(window));

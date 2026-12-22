@@ -7,6 +7,7 @@ mod shell;
 mod store;
 #[cfg(test)]
 mod tests;
+mod transfer;
 #[cfg(test)]
 mod vim_tests;
 
@@ -24,6 +25,7 @@ pub(crate) use auth::{Credentials, Login, LoginAttempt};
 pub(crate) use files::{FileError, RemoteListing};
 pub(crate) use shell::{RemoteShell, ShellEnd, ShellEvent};
 pub(crate) use store::HostStore;
+pub(crate) use transfer::{Batch, Direction, TransferError, TransferEvent};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {

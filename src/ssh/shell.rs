@@ -5,7 +5,7 @@ use async_channel::{Receiver, Sender, bounded};
 use russh::{Channel, ChannelMsg, ChannelReadHalf, client};
 use tokio::{sync::watch, time::timeout};
 
-use super::{FileError, HostCheck, RemoteListing, files};
+use super::{Batch, FileError, HostCheck, RemoteListing, TransferEvent, files};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellEnd {
@@ -27,6 +27,7 @@ pub(crate) struct RemoteShell {
     size: watch::Sender<(u16, u16)>,
     cancel: Sender<()>,
     files: Sender<files::Request>,
+    transfers: Sender<files::Transfer>,
 }
 
 impl RemoteShell {
@@ -56,6 +57,24 @@ impl RemoteShell {
     pub fn close_files(&self) {
         let _ = self.files.force_send(files::Request::Close);
     }
+
+    // Directory navigation replaces stale listings. A transfer must never be
+    // replaced by a refresh or by closing the Explorer.
+    pub fn transfer(
+        &self,
+        batch: Batch,
+    ) -> Result<(Receiver<TransferEvent>, Sender<()>), FileError> {
+        let (events, updates) = bounded(64);
+        let (cancel, cancelled) = bounded(1);
+        self.transfers
+            .try_send(files::Transfer {
+                batch,
+                events,
+                cancelled,
+            })
+            .map_err(|_| FileError::Disconnected)?;
+        Ok((updates, cancel))
+    }
 }
 
 pub(super) struct ShellRequest {
@@ -64,6 +83,7 @@ pub(super) struct ShellRequest {
     cancelled: Receiver<()>,
     events: Sender<ShellEvent>,
     files: Receiver<files::Request>,
+    transfers: Receiver<files::Transfer>,
 }
 
 impl ShellRequest {
@@ -73,12 +93,14 @@ impl ShellRequest {
         let (cancel, cancelled) = bounded(1);
         let (events, output) = bounded(64);
         let (files, requests) = bounded(1);
+        let (transfers, batches) = bounded(1);
         (
             RemoteShell {
                 input,
                 size,
                 cancel,
                 files,
+                transfers,
             },
             output,
             Self {
@@ -87,6 +109,7 @@ impl ShellRequest {
                 cancelled,
                 events,
                 files: requests,
+                transfers: batches,
             },
         )
     }
@@ -146,7 +169,7 @@ impl ShellRequest {
             end = &mut output => return end,
             _ = input => {},
             _ = resize => {},
-            _ = files::serve(connection, &self.files) => {},
+            _ = files::serve(connection, &self.files, &self.transfers) => {},
         }
         // A send can fail after the peer closed the channel but before the
         // reader delivered the queued final data and exit status to the UI.

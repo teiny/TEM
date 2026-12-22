@@ -5867,6 +5867,7 @@ dependencies = [
  "dirs",
  "gpui",
  "gpui_platform",
+ "libc",
  "portable-pty",
  "rand 0.10.5",
  "russh",

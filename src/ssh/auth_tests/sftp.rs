@@ -1,33 +1,54 @@
-//! A read-only, in-memory directory tree on the same SSH connection as the echo shell.
+//! An in-memory filesystem shared by the SFTP channels of one SSH connection.
+mod transfers;
+
 use super::*;
 use russh_sftp::protocol::{
-    Attrs, File, FileAttributes, Handle, Name, SftpHandle, SftpString, Status, StatusCode,
+    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
+    StatusCode,
 };
+use std::{collections::BTreeMap, sync::Mutex};
 
-type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
+pub(crate) type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
 pub(super) enum Service {
-    Browse(Option<Pause>),
+    Browse(Tree),
     Disabled,
     SingleChannel,
 }
 
 impl Service {
+    pub(super) fn with_pauses(pause: Option<Pause>, write_pause: Option<Pause>) -> Self {
+        let files = BTreeMap::from([
+            ("/read me.txt".into(), b"hello, world!".to_vec()),
+            ("/中文 目录/测试 文件.txt".into(), vec![b'x'; 42]),
+        ]);
+        Self::Browse(Tree {
+            page: 0,
+            pause,
+            write_pause,
+            files: Arc::new(Mutex::new(files)),
+        })
+    }
+
     pub(super) async fn serve(&mut self, channel: Channel<server::Msg>) {
-        let Self::Browse(pause) = self else {
+        let Self::Browse(state) = self else {
             unreachable!("SFTP request should have been rejected")
         };
         let tree = Tree {
             page: 0,
-            pause: pause.take(),
+            pause: state.pause.take(),
+            write_pause: state.write_pause.take(),
+            files: state.files.clone(),
         };
         russh_sftp::server::run(channel.into_stream(), tree).await;
     }
 }
 
-struct Tree {
+pub(super) struct Tree {
     page: usize,
     pause: Option<Pause>,
+    write_pause: Option<Pause>,
+    files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
 }
 
 fn file(name: &str, mode: u32, size: u64) -> File {
@@ -39,6 +60,19 @@ fn file(name: &str, mode: u32, size: u64) -> File {
             ..Default::default()
         },
     )
+}
+
+fn ok(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: String::new(),
+        language_tag: String::new(),
+    }
+}
+
+fn handle_path(handle: &SftpHandle) -> &str {
+    std::str::from_utf8(handle.as_bytes()).unwrap()
 }
 
 impl russh_sftp::server::Handler for Tree {
@@ -60,13 +94,125 @@ impl russh_sftp::server::Handler for Tree {
     }
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
-        if path != "/read me.txt" {
+        let path = path.to_str().unwrap();
+        let files = self.files.lock().unwrap();
+        let attrs = match path {
+            "/" | "/中文 目录" | "/受限" => file(path, 0o040755, 0),
+            "/shortcut" => file(path, 0o120777, 11),
+            _ => file(
+                path,
+                0o100644,
+                files.get(path).ok_or(StatusCode::NoSuchFile)?.len() as u64,
+            ),
+        }
+        .attrs;
+        Ok(Attrs { id, attrs })
+    }
+
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
+        self.stat(id, path).await
+    }
+
+    async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
+        self.stat(id, handle.as_bytes().into()).await
+    }
+
+    async fn open(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        flags: OpenFlags,
+        _: FileAttributes,
+    ) -> Result<Handle, StatusCode> {
+        let name = path.to_str().unwrap();
+        let mut files = self.files.lock().unwrap();
+        if flags.contains(OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE) {
+            match name.rsplit_once('/') {
+                Some(("" | "/中文 目录", _)) => {}
+                _ => return Err(StatusCode::PermissionDenied),
+            }
+            if files.contains_key(name) {
+                return Err(StatusCode::Failure);
+            }
+            files.insert(name.to_owned(), Vec::new());
+        } else if !flags.contains(OpenFlags::READ) || !files.contains_key(name) {
             return Err(StatusCode::NoSuchFile);
         }
-        Ok(Attrs {
+        Ok(Handle {
             id,
-            attrs: file("read me.txt", 0o100644, 13).attrs,
+            handle: path.into(),
         })
+    }
+
+    async fn read(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        len: u32,
+    ) -> Result<Data, StatusCode> {
+        let files = self.files.lock().unwrap();
+        let file = files
+            .get(handle_path(&handle))
+            .ok_or(StatusCode::NoSuchFile)?;
+        let start = offset as usize;
+        if start >= file.len() {
+            return Err(StatusCode::Eof);
+        }
+        // Short reads before EOF must not truncate downloads.
+        let end = file.len().min(start + len.min(8191) as usize);
+        Ok(Data {
+            id,
+            data: file[start..end].to_vec(),
+        })
+    }
+
+    async fn write(
+        &mut self,
+        id: u32,
+        handle: SftpHandle,
+        offset: u64,
+        data: Vec<u8>,
+    ) -> Result<Status, StatusCode> {
+        if offset != 0
+            && let Some((started, resume)) = self.write_pause.take()
+        {
+            started.send(()).unwrap();
+            resume.await.unwrap();
+        }
+        let mut files = self.files.lock().unwrap();
+        let file = files
+            .get_mut(handle_path(&handle))
+            .ok_or(StatusCode::NoSuchFile)?;
+        assert_eq!(offset, file.len() as u64);
+        file.extend(data);
+        Ok(ok(id))
+    }
+
+    async fn rename(
+        &mut self,
+        id: u32,
+        from: SftpString,
+        to: SftpString,
+    ) -> Result<Status, StatusCode> {
+        let mut files = self.files.lock().unwrap();
+        if files.contains_key(to.to_str().unwrap()) {
+            return Err(StatusCode::Failure);
+        }
+        let data = files
+            .remove(from.to_str().unwrap())
+            .ok_or(StatusCode::NoSuchFile)?;
+        files.insert(to.into_string().unwrap(), data);
+        Ok(ok(id))
+    }
+
+    async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
+        self.files
+            .lock()
+            .unwrap()
+            .remove(path.to_str().unwrap())
+            .ok_or(StatusCode::NoSuchFile)?;
+        Ok(ok(id))
     }
 
     async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
@@ -89,11 +235,11 @@ impl russh_sftp::server::Handler for Tree {
             resume.await.unwrap();
         }
         self.page += 1;
-        let files = match (std::str::from_utf8(handle.as_bytes()).unwrap(), self.page) {
+        let path = handle_path(&handle);
+        let mut files = match (path, self.page) {
             ("/", 1) => vec![
                 File::dummy("."),
                 File::dummy(".."),
-                file("read me.txt", 0o100644, 13),
                 file("受限", 0o040000, 0),
             ],
             ("/", 2) => vec![
@@ -103,19 +249,22 @@ impl russh_sftp::server::Handler for Tree {
                 File::dummy("bad\nname"),
                 File::dummy(b"invalid-\xff"),
             ],
-            ("/中文 目录", 1) => vec![file("测试 文件.txt", 0o100644, 42)],
+            ("/中文 目录", 1) => vec![],
             _ => return Err(StatusCode::Eof),
         };
+        if self.page == 1 {
+            for (key, data) in self.files.lock().unwrap().iter() {
+                let (parent, name) = key.rsplit_once('/').unwrap();
+                if parent == path.trim_end_matches('/') {
+                    files.push(file(name, 0o100644, data.len() as u64));
+                }
+            }
+        }
         Ok(Name { id, files })
     }
 
     async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, StatusCode> {
-        Ok(Status {
-            id,
-            status_code: StatusCode::Ok,
-            error_message: String::new(),
-            language_tag: String::new(),
-        })
+        Ok(ok(id))
     }
 }
 
@@ -131,7 +280,7 @@ async fn shell_responds_during_directory_read_and_after_browsing_errors() {
         server.trust();
         let (started, reading) = oneshot::channel();
         let (resume, paused) = oneshot::channel();
-        let service = Service::Browse(Some((started, paused)));
+        let service = Service::with_pauses(Some((started, paused)), None);
         let (shell, events, session) = server.shell(Terminal::Echo(1), service).await;
         assert!(matches!(events.recv().await.unwrap(), ShellEvent::Ready));
         expect_output(&events, "SESSION-1\r\nSIZE-80x25\r\n").await;
@@ -196,7 +345,7 @@ async fn closing_a_stalled_listing_allows_reopening_on_the_same_connection() {
         server.trust();
         let (started, reading) = oneshot::channel();
         let (resume, paused) = oneshot::channel();
-        let service = Service::Browse(Some((started, paused)));
+        let service = Service::with_pauses(Some((started, paused)), None);
         let (shell, events, session) = server.shell(Terminal::Echo(1), service).await;
         assert!(matches!(events.recv().await.unwrap(), ShellEvent::Ready));
         expect_output(&events, "SESSION-1\r\nSIZE-80x25\r\n").await;
