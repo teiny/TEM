@@ -20,6 +20,16 @@ fn enter(tem: &mut Tem, side: Side, name: &str, cx: &mut Context<Tem>) {
     tem.activate_entry(side, index, cx);
 }
 
+// Layout changes before the next paint. The server acknowledges the new PTY
+// dimensions independently. Only compare a rendered grid with its latest echo.
+fn grid_ready(tem: &Tem, grid: crate::GridSize, text: &str) -> bool {
+    let area = tem.bounds.size;
+    crate::GridSize::fit(area.width, area.height) == grid
+        && text
+            .rsplit_once("SIZE-")
+            .is_some_and(|(_, last)| last.starts_with(&format!("{}x{}", grid.cols, grid.rows)))
+}
+
 pub(crate) async fn exercise(
     handle: WindowHandle<Tem>,
     cx: &mut AsyncApp,
@@ -96,16 +106,13 @@ pub(crate) async fn exercise(
             if handle
                 .update(cx, |tem, window, _| {
                     let grid = tem.layout(window).grid;
-                    let size = format!("{}x{}", grid.cols, grid.rows);
                     let text = visible(tem);
                     let remote = tem.remote.as_ref().unwrap();
                     // The original size also appears in the initial login banner.
                     tem.local_files.pending.is_none()
                         && remote.files.pending.is_none()
                         && !remote.transfers.is_running()
-                        && text
-                            .rsplit_once("SIZE-")
-                            .is_some_and(|(_, last)| last.starts_with(&size))
+                        && grid_ready(tem, grid, &text)
                         && text.contains(echo)
                 })
                 .unwrap()
@@ -176,7 +183,22 @@ pub(crate) async fn exercise(
     // Hold the second WRITE until the actual window displays progress and
     // the SSH terminal receives an echo with the queue collapsed.
     writing.await.unwrap();
-    frame().await;
+    for _ in 0..60 {
+        frame().await;
+        if handle
+            .update(cx, |tem, w, _| {
+                tem.remote
+                    .as_ref()
+                    .unwrap()
+                    .transfers
+                    .has_partial_progress()
+                    && grid_ready(tem, tem.layout(w).grid, &visible(tem))
+            })
+            .unwrap()
+        {
+            break;
+        }
+    }
     let expanded = handle
         .update(cx, |tem, w, _| {
             assert!(
@@ -186,11 +208,7 @@ pub(crate) async fn exercise(
                     .transfers
                     .has_partial_progress()
             );
-            let size = tem.bounds.size;
-            assert_eq!(
-                crate::GridSize::fit(size.width, size.height),
-                tem.layout(w).grid
-            );
+            assert!(grid_ready(tem, tem.layout(w).grid, &visible(tem)));
             tem.layout(w).queue_height
         })
         .unwrap();
