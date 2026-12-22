@@ -1,5 +1,6 @@
 //! Exercise the live explorer using a temporary local tree and the SSH echo fixture.
 use super::*;
+use crate::ssh::TransferError;
 use crate::windows_test::visible;
 use gpui::{
     AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, Modifiers, MouseButton,
@@ -219,38 +220,118 @@ pub(crate) async fn exercise(
         .unwrap();
     resume.send(()).unwrap();
     wait(cx, "").await;
+    let download = async |cx: &mut AsyncApp, destination: &Path| {
+        handle
+            .update(cx, |tem, _, cx| {
+                let files = &mut tem.remote.as_mut().unwrap().files;
+                for (name, _) in batch {
+                    let index = files.entries.iter().position(|e| e.name == name).unwrap();
+                    files.select(index, true, false);
+                }
+                assert_eq!(files.selected.len(), batch.len());
+                tem.browse(Location::Local(destination.to_owned()), cx);
+            })
+            .unwrap();
+        wait(cx, "").await;
+        frame().await;
+        click(
+            cx,
+            293.,
+            (title + 35. + bottom) / 2. + 15.,
+            Modifiers::none(),
+        );
+        wait(cx, "").await;
+        handle
+            .update(cx, |tem, _, _| {
+                assert_eq!(tem.local_files.entries.len(), batch.len());
+                assert!(tem.remote.as_ref().unwrap().transfers.all_succeeded());
+            })
+            .unwrap();
+    };
     handle
-        .update(cx, |tem, _, cx| {
-            let remote = tem.remote.as_mut().unwrap();
-            assert!(remote.transfers.all_succeeded());
-            for (name, _) in batch {
-                let files = &mut remote.files;
-                let index = files.entries.iter().position(|e| e.name == name).unwrap();
-                files.select(index, true, false);
-            }
-            assert_eq!(remote.files.selected.len(), batch.len());
-            tem.browse(Location::Local(target.clone()), cx);
+        .update(cx, |tem, _, _| {
+            assert!(tem.remote.as_ref().unwrap().transfers.all_succeeded());
         })
         .unwrap();
-    wait(cx, "").await;
-    frame().await;
-    click(
-        cx,
-        293.,
-        (title + 35. + bottom) / 2. + 15.,
-        Modifiers::none(),
-    );
-    wait(cx, "").await;
+    download(cx, &target).await;
     for (name, bytes) in batch {
         assert_eq!(fs::read(target.join(name)).unwrap(), bytes);
     }
     println!("SFTP desktop batch upload and download preserved all three files");
+
+    // Upload back into the same remote directory. The third source disappears
+    // after selection, so this batch must finish with a skip, a success and a failure.
+    let [first, second, third] = batch.map(|(name, _)| target.join(name));
+    fs::write(&first, b"must not replace the original").unwrap();
+    fs::write(&second, b"confirmed overwrite").unwrap();
     handle
         .update(cx, |tem, _, cx| {
-            assert_eq!(tem.local_files.entries.len(), batch.len());
-            let remote = tem.remote.as_mut().unwrap();
-            assert!(remote.transfers.all_succeeded());
-            remote.transfers = Default::default();
+            tem.local_files.select(0, false, false);
+            tem.local_files.select(2, false, true);
+            assert_eq!(tem.local_files.selected.len(), batch.len());
+            cx.notify();
+        })
+        .unwrap();
+    fs::rename(&third, root.join("unavailable")).unwrap();
+    frame().await;
+    click(cx, 293., title + 50., Modifiers::none());
+
+    let row = |index: usize| bottom - (2 - index) as f32 * 29. - 14.5;
+    let answer = async |cx: &mut AsyncApp, index: usize, overwrite: bool| {
+        for _ in 0..50 {
+            frame().await;
+            let conflict = handle
+                .update(cx, |tem, _, _| {
+                    tem.remote.as_ref().unwrap().transfers.conflict()
+                })
+                .unwrap();
+            if conflict == Some(index) {
+                frame().await;
+                let x = if overwrite { 960. - 92. } else { 960. - 36. };
+                click(cx, x, row(index), Modifiers::none());
+                return;
+            }
+        }
+        panic!("missing overwrite prompt for transfer {index}");
+    };
+    answer(cx, 0, false).await;
+    answer(cx, 1, true).await;
+    wait(cx, "").await;
+    let verified = root.join("核对");
+    fs::create_dir(&verified).unwrap();
+    handle
+        .update(cx, |tem, _, cx| {
+            let queue = &tem.remote.as_ref().unwrap().transfers;
+            assert_eq!(queue.result(0), Some(Err(TransferError::Exists)));
+            assert_eq!(queue.result(1), Some(Ok(())));
+            assert_eq!(queue.result(2), Some(Err(TransferError::Other)));
+            // A retry must keep its original source even after navigation.
+            tem.browse(Location::Local(verified.clone()), cx);
+        })
+        .unwrap();
+    wait(cx, "").await;
+    fs::write(second, b"must not resend").unwrap();
+    fs::write(third, b"restored source").unwrap();
+    frame().await;
+    click(cx, 960. - 36., row(2), Modifiers::none());
+    answer(cx, 2, true).await;
+    wait(cx, "").await;
+    handle
+        .update(cx, |tem, _, _| {
+            let queue = &tem.remote.as_ref().unwrap().transfers;
+            assert_eq!(queue.result(0), Some(Err(TransferError::Exists)));
+            assert_eq!(queue.result(1), Some(Ok(())));
+            assert_eq!(queue.result(2), Some(Ok(())));
+        })
+        .unwrap();
+    download(cx, &verified).await;
+    let [first, second, third] = batch.map(|(name, _)| fs::read(verified.join(name)).unwrap());
+    assert_eq!(first, batch[0].1);
+    assert_eq!(second, b"confirmed overwrite");
+    assert_eq!(third, b"restored source");
+    println!("SFTP desktop skip, overwrite and single-file retry after navigation OK");
+    handle
+        .update(cx, |tem, _, cx| {
             enter(tem, Side::Remote, "受限", cx);
         })
         .unwrap();
@@ -272,7 +353,16 @@ pub(crate) async fn exercise(
     handle
         .update(cx, |tem, window, _| {
             assert!(!tem.files_open);
-            assert_eq!(tem.layout(window).grid, original);
+            // Closing the sidebar restores the full width. The retained queue
+            // still occupies its own rows until the user dismisses it.
+            let layout = tem.layout(window);
+            assert_eq!(layout.queue_height, expanded);
+            let area = tem.bounds.size;
+            assert_eq!(crate::GridSize::fit(area.width, area.height), layout.grid);
+            assert_eq!(
+                crate::GridSize::fit(area.width, area.height + expanded),
+                original
+            );
             window.resize(size(px(540.), px(580.)));
         })
         .unwrap();
@@ -310,7 +400,11 @@ pub(crate) async fn check_remote(handle: WindowHandle<Tem>, cx: &mut AsyncApp, e
             .await;
         if handle
             .update(cx, |tem, _, _| {
-                let files = &tem.remote.as_ref().unwrap().files;
+                let remote = tem.remote.as_ref().unwrap();
+                // A fresh session gets a fresh directory but keeps the last
+                // batch when reconnecting to the same host and account.
+                assert!(remote.transfers.all_succeeded());
+                let files = &remote.files;
                 files.pending.is_none()
                     && files.path == Some(Location::Remote(expected.into()))
                     && if expected == "/" {

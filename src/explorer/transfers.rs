@@ -1,9 +1,10 @@
 //! One explicit batch at a time, owned by the SSH session that started it.
-use async_channel::Sender;
+use async_channel::{Receiver, Sender};
 use gpui::{
-    Context, Div, Pixels, Task, UniformListScrollHandle, Window, div, prelude::*, px, relative,
-    rgb, uniform_list,
+    Context, Div, Pixels, Stateful, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    prelude::*, px, relative, rgb, uniform_list,
 };
+use std::{path::PathBuf, rc::Rc};
 
 use super::{
     Layout, Location, Pane, Side,
@@ -13,13 +14,15 @@ use super::{
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME},
-    ssh::{Batch, Direction, TransferError, TransferEvent},
+    ssh::{Batch, Direction, RemoteShell, TransferError, TransferEvent},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
     Waiting,
     Copying,
+    Committing,
+    Verifying,
     Finished(Result<(), TransferError>),
 }
 
@@ -28,18 +31,69 @@ struct Item {
     bytes: u64,
     total: Option<u64>,
     state: State,
+    digest: Option<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Recovery {
+    Retry,
+    Verify,
+}
+
+impl Item {
+    fn recovery(&self) -> Option<Recovery> {
+        match self.state {
+            State::Finished(Err(TransferError::Uncertain)) => self.digest.map(|_| Recovery::Verify),
+            State::Finished(Err(TransferError::Exists | TransferError::Cancelled)) => None,
+            State::Finished(Err(_)) => Some(Recovery::Retry),
+            _ => None,
+        }
+    }
+}
+
+// A retry belongs to the original pair of directories, even after browsing away.
+struct Route {
+    direction: Direction,
+    local: PathBuf,
+    remote: String,
+}
+
+impl Route {
+    fn batch(&self, names: Vec<String>, verify: Option<[u8; 32]>) -> Batch {
+        Batch {
+            direction: self.direction,
+            local: self.local.clone(),
+            remote: self.remote.clone(),
+            names,
+            verify,
+        }
+    }
+
+    fn destination(&self) -> Location {
+        match self.direction {
+            Direction::Upload => Location::Remote(self.remote.clone()),
+            Direction::Download => Location::Local(self.local.clone()),
+        }
+    }
+}
+
+struct Pump {
+    _task: Task<()>,
+    events: Receiver<TransferEvent>,
+    single: Option<usize>,
 }
 
 #[derive(Default)]
 pub(crate) struct Transfers {
     items: Vec<Item>,
-    destination: Option<Location>,
+    route: Option<Rc<Route>>,
+    conflict: Option<(usize, Sender<bool>)>,
     expanded: bool,
     succeeded: usize,
     finished: usize,
     scroll: UniformListScrollHandle,
     cancel: Option<Sender<()>>,
-    pump: Option<Task<()>>,
+    pump: Option<Pump>,
 }
 
 const HEADER: f32 = 34.;
@@ -76,14 +130,69 @@ impl Transfers {
         })
     }
 
-    fn apply(&mut self, event: TransferEvent) {
+    #[cfg(all(test, windows))]
+    pub(super) fn result(&self, index: usize) -> Option<Result<(), TransferError>> {
+        match self.items.get(index)?.state {
+            State::Finished(result) => Some(result),
+            _ => None,
+        }
+    }
+
+    pub(super) fn conflict(&self) -> Option<usize> {
+        self.conflict.as_ref().map(|(index, _)| *index)
+    }
+
+    fn decide(&mut self, reply: &Sender<bool>, overwrite: bool) {
+        // A click on a previous conflict must not approve the next file.
+        if self.cancel.is_some()
+            && let Some((_, pending)) = &self.conflict
+            && pending.same_channel(reply)
+        {
+            self.conflict = None;
+            let _ = reply.try_send(overwrite);
+        }
+    }
+
+    fn single(&mut self, index: usize, action: Recovery) -> Option<Batch> {
+        if self.is_running() {
+            return None;
+        }
+        let route = self.route.as_ref()?;
+        let item = self.items.get_mut(index)?;
+        if item.recovery() != Some(action) {
+            return None;
+        }
+        match action {
+            Recovery::Retry => {
+                item.bytes = 0;
+                item.total = None;
+                item.digest = None;
+                item.state = State::Waiting;
+            }
+            Recovery::Verify => item.state = State::Verifying,
+        }
+        self.finished -= 1;
+        Some(route.batch(vec![item.name.clone()], item.digest))
+    }
+
+    fn apply(&mut self, event: TransferEvent, single: Option<usize>) {
+        // A one-file operation always reports index zero on the wire.
+        let index = single.unwrap_or(match &event {
+            TransferEvent::Progress { index, .. }
+            | TransferEvent::Conflict { index, .. }
+            | TransferEvent::Committing { index, .. }
+            | TransferEvent::Verifying { index }
+            | TransferEvent::Finished { index, .. } => *index,
+        });
+        let item = &mut self.items[index];
         match event {
-            TransferEvent::Progress {
-                index,
-                bytes,
-                total,
-            } => {
-                let item = &mut self.items[index];
+            TransferEvent::Conflict { reply, .. } => {
+                self.conflict = Some((index, reply));
+                self.expanded = true;
+                self.scroll
+                    .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+            }
+            TransferEvent::Progress { bytes, total, .. } => {
                 if item.state == State::Waiting {
                     self.scroll
                         .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
@@ -92,27 +201,90 @@ impl Transfers {
                 item.total = total.or(item.total);
                 item.state = State::Copying;
             }
-            TransferEvent::Finished { index, result } => {
-                self.items[index].state = State::Finished(result);
+            TransferEvent::Committing { digest, .. } => {
+                item.digest = Some(digest);
+                item.state = State::Committing;
+            }
+            TransferEvent::Verifying { .. } => item.state = State::Verifying,
+            TransferEvent::Finished { mut result, .. } => {
+                // A failed read-only check says nothing about the original commit.
+                if item.state == State::Verifying && result.is_err() {
+                    result = Err(TransferError::Uncertain);
+                }
+                if self.conflict.as_ref().is_some_and(|(i, _)| *i == index) {
+                    self.conflict = None;
+                }
+                item.state = State::Finished(result);
                 self.finished += 1;
                 self.succeeded += usize::from(result.is_ok());
             }
         }
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
+        let cancelled = self.is_running() && self.cancel.is_none();
+        // Reconnection may arrive before the last GPUI update. Stop new sends
+        // and account for any queued commit proofs and acknowledgements first.
+        if let Some(pump) = self.pump.take() {
+            pump.events.close();
+            while let Ok(event) = pump.events.try_recv() {
+                self.apply(event, pump.single);
+            }
+        }
         self.cancel = None;
-        self.pump = None;
-        // An abrupt transport close can race the final server acknowledgement.
+        self.conflict = None;
         for item in &mut self.items {
             let error = match item.state {
                 State::Finished(_) => continue,
-                State::Copying => TransferError::Uncertain,
-                State::Waiting => TransferError::Disconnected,
+                State::Committing | State::Verifying => TransferError::Uncertain,
+                _ if cancelled => TransferError::Cancelled,
+                State::Waiting | State::Copying => TransferError::Disconnected,
             };
             item.state = State::Finished(Err(error));
             self.finished += 1;
         }
+    }
+
+    fn dispatch(
+        &mut self,
+        shell: &RemoteShell,
+        batch: Batch,
+        single: Option<usize>,
+        cx: &mut Context<Tem>,
+    ) {
+        let Ok((events, cancel)) = shell.transfer(batch) else {
+            self.stop();
+            return;
+        };
+        self.cancel = Some(cancel);
+        let pending = events.clone();
+        let previous_successes = self.succeeded;
+        let task = cx.spawn(async move |view, cx| {
+            while let Ok(first) = events.recv().await {
+                if view
+                    .update(cx, |this, cx| {
+                        let Some(remote) = &mut this.remote else {
+                            return;
+                        };
+                        for event in std::iter::once(first)
+                            .chain(std::iter::from_fn(|| events.try_recv().ok()).take(63))
+                        {
+                            remote.transfers.apply(event, single);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = view.update(cx, |this, cx| this.finish_transfer(previous_successes, cx));
+        });
+        self.pump = Some(Pump {
+            _task: task,
+            events: pending,
+            single,
+        });
     }
 }
 
@@ -152,9 +324,9 @@ impl Tem {
         else {
             return;
         };
-        let (source, direction, target) = match side {
-            Side::Local => (&self.local_files, Direction::Upload, &remote.files.path),
-            Side::Remote => (&remote.files, Direction::Download, &self.local_files.path),
+        let (source, direction) = match side {
+            Side::Local => (&self.local_files, Direction::Upload),
+            Side::Remote => (&remote.files, Direction::Download),
         };
         let items: Vec<_> = source
             .selected
@@ -166,47 +338,23 @@ impl Tem {
                     total: entry.size,
                     bytes: 0,
                     state: State::Waiting,
+                    digest: None,
                 }
             })
             .collect();
-        let batch = Batch {
+        let route = Route {
             direction,
             local: local.clone(),
             remote: path.clone(),
-            names: items.iter().map(|i| i.name.clone()).collect(),
         };
-        let mut queue = Transfers {
+        let batch = route.batch(items.iter().map(|i| i.name.clone()).collect(), None);
+        remote.transfers = Transfers {
             items,
-            destination: target.clone(),
+            route: Some(Rc::new(route)),
             expanded: true,
             ..Default::default()
         };
-        if let Ok((events, cancel)) = remote.shell.transfer(batch) {
-            queue.cancel = Some(cancel);
-            queue.pump = Some(cx.spawn(async move |view, cx| {
-                while let Ok(first) = events.recv().await {
-                    if view
-                        .update(cx, |this, cx| {
-                            let Some(remote) = &mut this.remote else {
-                                return;
-                            };
-                            remote.transfers.apply(first);
-                            for event in std::iter::from_fn(|| events.try_recv().ok()).take(63) {
-                                remote.transfers.apply(event);
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                let _ = view.update(cx, |this, cx| this.finish_transfer(cx));
-            }));
-        } else {
-            queue.stop();
-        }
-        remote.transfers = queue;
+        remote.transfers.dispatch(&remote.shell, batch, None, cx);
         if overlay {
             self.toggle_files(window, cx);
         }
@@ -214,7 +362,29 @@ impl Tem {
         cx.notify();
     }
 
-    fn finish_transfer(&mut self, cx: &mut Context<Self>) {
+    fn recover(
+        &mut self,
+        route: &Rc<Route>,
+        index: usize,
+        action: Recovery,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(remote) = self.remote.as_mut().filter(|r| r.active()) else {
+            return;
+        };
+        let queue = &mut remote.transfers;
+        if queue
+            .route
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, route))
+            && let Some(batch) = queue.single(index, action)
+        {
+            queue.dispatch(&remote.shell, batch, Some(index), cx);
+            cx.notify();
+        }
+    }
+
+    fn finish_transfer(&mut self, previous_successes: usize, cx: &mut Context<Self>) {
         let Some(remote) = &mut self.remote else {
             return;
         };
@@ -222,16 +392,17 @@ impl Tem {
         let queue = &mut remote.transfers;
         queue.stop();
         // Do not navigate the user back if they browsed elsewhere mid-copy.
-        let target = match &queue.destination {
-            Some(Location::Local(_)) if queue.destination == self.local_files.path => {
-                Some(Side::Local)
-            }
-            Some(Location::Remote(_)) if queue.destination == remote.files.path && active => {
+        let destination = queue.route.as_ref().map(|route| route.destination());
+        let target = match &destination {
+            Some(Location::Local(_)) if destination == self.local_files.path => Some(Side::Local),
+            Some(Location::Remote(_)) if destination == remote.files.path && active => {
                 Some(Side::Remote)
             }
             _ => None,
         };
-        if let Some(side) = target.filter(|_| self.files_open && queue.succeeded != 0) {
+        if let Some(side) =
+            target.filter(|_| self.files_open && queue.succeeded > previous_successes)
+        {
             self.refresh_files(side, cx);
         }
         cx.notify();
@@ -239,14 +410,18 @@ impl Tem {
 
     pub(crate) fn transfer_panel(&self, layout: &Layout, cx: &Context<Self>) -> Option<Div> {
         let queue = &self.remote.as_ref()?.transfers;
-        let (direction, destination) = match queue.destination.as_ref()? {
-            Location::Local(path) => ("下载", path.to_string_lossy().into_owned()),
-            Location::Remote(path) => ("上传", path.clone()),
+        let route = queue.route.as_ref()?;
+        let direction = match route.direction {
+            Direction::Upload => "上传",
+            Direction::Download => "下载",
         };
+        let destination = route.destination().label();
         let running = queue.is_running();
         let count = queue.items.len();
         let expanded = queue.expanded;
-        let summary = if running {
+        let summary = if queue.conflict().is_some() && queue.cancel.is_some() {
+            "等待确认".into()
+        } else if running {
             format!("{} / {count}", queue.finished)
         } else {
             format!("成功 {} / {count}", queue.succeeded)
@@ -293,11 +468,13 @@ impl Tem {
                     .child(
                         div()
                             .flex_none()
-                            .text_color(rgb(if queue.finished > queue.succeeded {
-                                0xe7b777
-                            } else {
-                                0x9cdcfe
-                            }))
+                            .text_color(rgb(
+                                if queue.conflict().is_some() || queue.finished > queue.succeeded {
+                                    0xe7b777
+                                } else {
+                                    0x9cdcfe
+                                },
+                            ))
                             .child(summary),
                     )
                     .child(
@@ -379,11 +556,15 @@ impl Tem {
                             };
                             range
                                 .filter_map(|i| {
-                                    remote
-                                        .transfers
-                                        .items
-                                        .get(i)
-                                        .map(|item| item.row(i, compact))
+                                    remote.transfers.items.get(i).map(|item| {
+                                        item.row(
+                                            i,
+                                            compact,
+                                            &remote.transfers,
+                                            remote.active(),
+                                            view.downgrade(),
+                                        )
+                                    })
                                 })
                                 .collect()
                         })
@@ -397,13 +578,47 @@ impl Tem {
     }
 }
 
+fn button(label: &'static str, hint: &'static str, primary: bool) -> Stateful<Div> {
+    div()
+        .id(label)
+        .flex_none()
+        .w(px(48.))
+        .h(px(22.))
+        .rounded_sm()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(if primary { ACCENT } else { 0x383838 }))
+        .hover(move |s| s.bg(rgb(if primary { 0x026ec1 } else { 0x484848 })))
+        .text_color(rgb(0xffffff))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint.into())).into())
+        .child(label)
+}
+
 impl Item {
-    fn row(&self, index: usize, compact: bool) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        index: usize,
+        compact: bool,
+        queue: &Transfers,
+        active: bool,
+        view: WeakEntity<Tem>,
+    ) -> impl IntoElement + use<> {
+        let conflict = queue
+            .conflict
+            .as_ref()
+            .filter(|(i, _)| *i == index && active && queue.cancel.is_some());
+        let recovery = self.recovery().filter(|_| active && !queue.is_running());
+        let has_action = conflict.is_some() || recovery.is_some();
         let progress = self
             .total
             .filter(|&n| n > 0)
             .map(|n| (self.bytes as f32 / n as f32).min(1.));
         let (label, color) = match self.state {
+            _ if conflict.is_some() => ("目标已存在".into(), 0xe7b777),
+            State::Committing => ("提交中".into(), 0x75beff),
+            State::Verifying => ("核实中".into(), 0x75beff),
             State::Waiting => ("等待中".into(), 0x9d9d9d),
             State::Copying if self.total == Some(self.bytes) => ("确认中".into(), 0x75beff),
             State::Copying => (
@@ -421,7 +636,11 @@ impl Item {
         } else {
             progress.unwrap_or_default()
         };
-        let name = self.name.clone();
+        let route = queue.route.as_ref().unwrap().clone();
+        let name = match route.direction {
+            Direction::Upload => format!("{}/{}", route.remote.trim_end_matches('/'), self.name),
+            Direction::Download => route.local.join(&self.name).to_string_lossy().into_owned(),
+        };
         let bytes = match (self.state, self.total) {
             (State::Waiting, Some(total)) => size_label(total),
             (State::Waiting, None) => String::new(),
@@ -438,9 +657,12 @@ impl Item {
             .gap_2()
             .flex()
             .items_center()
-            .hover(|s| s.bg(rgb(0x292929)))
+            .when(conflict.is_some(), |d| d.bg(rgb(0x37332b)))
+            .when(conflict.is_none(), |d| d.hover(|s| s.bg(rgb(0x292929))))
             .tooltip(move |_, cx| cx.new(|_| Hint(name.clone())).into())
-            .child(icon(Icon::File, 15., 0x9cdcfe))
+            .when(!compact || !has_action, |d| {
+                d.child(icon(Icon::File, 15., 0x9cdcfe))
+            })
             .child(
                 div()
                     .flex_1()
@@ -449,22 +671,26 @@ impl Item {
                     .text_ellipsis_middle()
                     .child(self.name.clone()),
             )
-            .child(div().flex_none().text_color(rgb(0xaaaaaa)).child(bytes))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(if compact { 38. } else { 88. }))
-                    .h(px(4.))
-                    .bg(rgb(0x393939))
-                    .rounded_sm()
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .bg(rgb(color))
-                            .w(relative(fraction)),
-                    ),
-            )
+            .when(!has_action || !compact, |d| {
+                d.child(div().flex_none().text_color(rgb(0xaaaaaa)).child(bytes))
+            })
+            .when(!has_action, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .w(px(if compact { 38. } else { 88. }))
+                        .h(px(4.))
+                        .bg(rgb(0x393939))
+                        .rounded_sm()
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_sm()
+                                .bg(rgb(color))
+                                .w(relative(fraction)),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -473,12 +699,47 @@ impl Item {
                     .text_right()
                     .child(label),
             )
+            .when_some(conflict, |mut d, (_, reply)| {
+                for overwrite in [true, false] {
+                    let action = if overwrite {
+                        button("覆盖", "仅替换此同名文件", false)
+                    } else {
+                        button("跳过", "保留目标文件，继续下一项", true)
+                    };
+                    let reply = reply.clone();
+                    let view = view.clone();
+                    d = d.child(action.on_click(move |event, _, cx| {
+                        if event.click_count() == 1 {
+                            let _ = view.update(cx, |tem, cx| {
+                                if let Some(remote) = tem.remote.as_mut().filter(|r| r.active()) {
+                                    remote.transfers.decide(&reply, overwrite);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }));
+                }
+                d
+            })
+            .when_some(recovery, |d, action| {
+                let control = match action {
+                    Recovery::Retry => button("重试", "仅重试此文件，使用原目录", false),
+                    Recovery::Verify => button("核实", "只读核对目标文件内容", false),
+                };
+                d.child(control.on_click(move |event, _, cx| {
+                    if event.click_count() == 1 {
+                        let _ = view.update(cx, |tem, cx| tem.recover(&route, index, action, cx));
+                    }
+                }))
+            })
     }
 }
 
 fn message(error: TransferError) -> &'static str {
     match error {
-        TransferError::Exists => "已存在，跳过",
+        TransferError::Exists => "已跳过",
+        TransferError::Changed => "目标已变",
+        TransferError::Unsupported => "不支持原子覆盖",
         TransferError::InvalidName => "文件名无效",
         TransferError::NotFile => "非普通文件",
         TransferError::PermissionDenied => "权限不足",
@@ -491,41 +752,4 @@ fn message(error: TransferError) -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lost_channel_preserves_completed_rows_and_flags_unconfirmed_files() {
-        let mut queue = Transfers {
-            items: (0..3)
-                .map(|index| Item {
-                    name: index.to_string(),
-                    bytes: 0,
-                    total: Some(10),
-                    state: State::Waiting,
-                })
-                .collect(),
-            ..Default::default()
-        };
-        queue.apply(TransferEvent::Finished {
-            index: 0,
-            result: Ok(()),
-        });
-        queue.apply(TransferEvent::Progress {
-            index: 1,
-            bytes: 10,
-            total: Some(10),
-        });
-        queue.stop();
-        assert_eq!(queue.items[0].state, State::Finished(Ok(())));
-        assert_eq!(
-            queue.items[1].state,
-            State::Finished(Err(TransferError::Uncertain))
-        );
-        assert_eq!(
-            queue.items[2].state,
-            State::Finished(Err(TransferError::Disconnected))
-        );
-        assert_eq!((queue.succeeded, queue.finished), (1, 3));
-    }
-}
+mod tests;

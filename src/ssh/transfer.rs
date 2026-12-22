@@ -1,9 +1,11 @@
-//! A batch works against a snapshot of both directories. Only complete files
-//! are published, and no operation grants permission to overwrite a destination.
+//! Each file is staged in its destination directory. An overwrite decision
+//! belongs to exactly one attempt, never the rest of the batch or a retry.
+mod verify;
+
 use std::{
     io,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use async_channel::{Receiver, Sender};
@@ -11,6 +13,7 @@ use russh_sftp::{
     client::{RawSftpSession, error::Error},
     protocol::{FileAttributes, OpenFlags, SftpHandle, StatusCode},
 };
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::{
     fs,
@@ -33,10 +36,23 @@ pub(crate) struct Batch {
     pub local: PathBuf,
     pub remote: String,
     pub names: Vec<String>,
+    /// A single, read-only check against the bytes sent on a previous attempt.
+    pub verify: Option<[u8; 32]>,
 }
 
 #[derive(Debug)]
 pub(crate) enum TransferEvent {
+    Conflict {
+        index: usize,
+        reply: Sender<bool>,
+    },
+    Committing {
+        index: usize,
+        digest: [u8; 32],
+    },
+    Verifying {
+        index: usize,
+    },
     Progress {
         index: usize,
         bytes: u64,
@@ -51,6 +67,8 @@ pub(crate) enum TransferEvent {
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub(crate) enum TransferError {
     Exists,
+    Changed,
+    Unsupported,
     InvalidName,
     NotFile,
     PermissionDenied,
@@ -64,7 +82,7 @@ pub(crate) enum TransferError {
 impl From<io::Error> for TransferError {
     fn from(error: io::Error) -> Self {
         match error.kind() {
-            io::ErrorKind::AlreadyExists => Self::Exists,
+            io::ErrorKind::AlreadyExists => Self::Changed,
             io::ErrorKind::PermissionDenied => Self::PermissionDenied,
             io::ErrorKind::TimedOut => Self::Timeout,
             _ => Self::Other,
@@ -121,6 +139,7 @@ fn valid_name(name: &str) -> bool {
 /// Returns whether the file channel can be reused by another batch.
 pub(super) async fn run(
     client: &RawSftpSession,
+    posix_rename: bool,
     batch: Batch,
     events: &Sender<TransferEvent>,
     cancel: &Receiver<()>,
@@ -130,13 +149,27 @@ pub(super) async fn run(
     for (index, name) in batch.names.iter().enumerate() {
         let item = Item {
             client,
+            posix_rename,
             events,
             cancel,
             index,
         };
-        let result = if item.cancelled() {
+        let valid = batch.remote.starts_with('/') && valid_name(name);
+        let result = if let Some(digest) = batch.verify {
+            if valid && batch.names.len() == 1 {
+                item.verify(
+                    batch.direction,
+                    &batch.local.join(name),
+                    &format!("{base}/{name}"),
+                    digest,
+                )
+                .await
+            } else {
+                Err(TransferError::Uncertain)
+            }
+        } else if item.cancelled() {
             Err(TransferError::Cancelled)
-        } else if !batch.remote.starts_with('/') || !valid_name(name) {
+        } else if !valid {
             Err(TransferError::InvalidName)
         } else {
             let local = batch.local.join(name);
@@ -165,6 +198,7 @@ pub(super) async fn run(
 
 struct Item<'a> {
     client: &'a RawSftpSession,
+    posix_rename: bool,
     events: &'a Sender<TransferEvent>,
     cancel: &'a Receiver<()>,
     index: usize,
@@ -173,6 +207,46 @@ struct Item<'a> {
 impl Item<'_> {
     fn cancelled(&self) -> bool {
         self.cancel.is_closed() || !self.cancel.is_empty() || self.events.is_closed()
+    }
+
+    async fn confirm(&self) -> Result<(), TransferError> {
+        let (reply, decision) = async_channel::bounded(1);
+        self.events
+            .send(TransferEvent::Conflict {
+                index: self.index,
+                reply,
+            })
+            .await
+            .map_err(|_| TransferError::Cancelled)?;
+        tokio::select! {
+            biased;
+            _ = self.cancel.recv() => {
+                self.cancel.close();
+                Err(TransferError::Cancelled)
+            }
+            _ = self.events.closed() => Err(TransferError::Cancelled),
+            answer = decision.recv() => match answer {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(TransferError::Exists),
+                Err(_) => Err(TransferError::Cancelled),
+            }
+        }
+    }
+
+    // Publish the proof to the UI before the very first operation that can
+    // replace the destination. A dropped channel after this point is ambiguous.
+    async fn committing(&self, digest: [u8; 32]) -> Result<(), TransferError> {
+        self.events
+            .send(TransferEvent::Committing {
+                index: self.index,
+                digest,
+            })
+            .await
+            .map_err(|_| TransferError::Cancelled)?;
+        if self.cancelled() {
+            return Err(TransferError::Cancelled);
+        }
+        Ok(())
     }
 
     async fn progress(&self, bytes: u64, total: Option<u64>) -> Result<(), TransferError> {
@@ -198,8 +272,9 @@ impl Item<'_> {
         local: &mut fs::File,
         handle: &SftpHandle,
         total: Option<u64>,
-    ) -> Result<(), TransferError> {
+    ) -> Result<[u8; 32], TransferError> {
         let mut offset = 0u64;
+        let mut digest = Sha256::new();
         let mut last = Instant::now();
         let mut buffer = Vec::new();
         loop {
@@ -212,6 +287,7 @@ impl Item<'_> {
                             self.client
                                 .write(handle, offset, buffer[..count].to_vec())
                                 .await?;
+                            digest.update(&buffer[..count]);
                         }
                         Ok(count)
                     }
@@ -227,6 +303,7 @@ impl Item<'_> {
                             return Err(TransferError::Other);
                         }
                         local.write_all(&data).await?;
+                        digest.update(&data);
                         Ok(data.len())
                     }
                 }
@@ -249,7 +326,7 @@ impl Item<'_> {
                 } else {
                     self.progress(offset, Some(offset)).await?;
                 }
-                return Ok(());
+                return Ok(digest.finalize().into());
             }
             let first = offset == 0;
             offset = offset.checked_add(len as u64).ok_or(TransferError::Other)?;
@@ -263,15 +340,20 @@ impl Item<'_> {
         }
     }
 
-    async fn ensure_absent(&self, target: &str) -> Result<(), TransferError> {
+    async fn remote_target(&self, target: &str) -> Result<Option<RemoteStamp>, TransferError> {
         match self.client.lstat(target).await {
-            Ok(_) => Err(TransferError::Exists),
-            Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(()),
+            Ok(info) if info.attrs.is_regular() => Ok(Some(RemoteStamp {
+                size: info.attrs.size,
+                modified: info.attrs.mtime,
+                permissions: info.attrs.permissions,
+            })),
+            Ok(_) => Err(TransferError::NotFile),
+            Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    async fn upload(&self, local: &Path, base: &str, remote: &str) -> Result<(), TransferError> {
+    async fn open_local(local: &Path) -> Result<(fs::File, u64), TransferError> {
         if !fs::symlink_metadata(local).await?.is_file() {
             return Err(TransferError::NotFile);
         }
@@ -281,14 +363,25 @@ impl Item<'_> {
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
         #[cfg(windows)]
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-        let mut input = options.open(local).await?;
+        let input = options.open(local).await?;
         let meta = input.metadata().await?;
         if !meta.is_file() {
             return Err(TransferError::NotFile);
         }
-        let total = Some(meta.len());
+        Ok((input, meta.len()))
+    }
+
+    async fn upload(&self, local: &Path, base: &str, remote: &str) -> Result<(), TransferError> {
+        let (mut input, len) = Self::open_local(local).await?;
+        let total = Some(len);
+        let original = self.remote_target(remote).await?;
+        if original.is_some() {
+            if !self.posix_rename {
+                return Err(TransferError::Unsupported);
+            }
+            self.confirm().await?;
+        }
         self.progress(0, total).await?;
-        self.ensure_absent(remote).await?;
         let temp = format!("{base}/.tem-{:032x}.part", rand::random::<u128>());
         let handle = self
             .client
@@ -307,15 +400,23 @@ impl Item<'_> {
             .await;
         let closed = self.client.close(handle).await;
         let result = async {
-            copied?;
+            let digest = copied?;
             closed?;
-            self.ensure_absent(remote).await?;
-            if self.cancelled() {
-                return Err(TransferError::Cancelled);
+            if self.remote_target(remote).await? != original {
+                return Err(TransferError::Changed);
             }
-            // SFTP v3 RENAME refuses existing targets. posix-rename would replace them.
-            match self.client.rename(&temp, remote).await {
+            self.committing(digest).await?;
+            // Never emulate replacement by removing the original first.
+            let commit = if original.is_some() {
+                self.client.posix_rename(&temp, remote).await
+            } else {
+                self.client.rename(&temp, remote).await
+            };
+            match commit {
                 Ok(_) => Ok(()),
+                Err(Error::Status(status)) if status.status_code == StatusCode::OpUnsupported => {
+                    Err(TransferError::Unsupported)
+                }
                 Err(Error::Status(status))
                     if !matches!(
                         status.status_code,
@@ -324,7 +425,7 @@ impl Item<'_> {
                 {
                     Err(Error::Status(status).into())
                 }
-                Err(_) => Err(TransferError::Uncertain),
+                Err(_) => self.verify(Direction::Upload, local, remote, digest).await,
             }
         }
         .await;
@@ -340,14 +441,13 @@ impl Item<'_> {
         local: PathBuf,
         remote: &str,
     ) -> Result<(), TransferError> {
-        match fs::symlink_metadata(&local).await {
-            Ok(_) => return Err(TransferError::Exists),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        let original = local_stamp(fs::symlink_metadata(&local).await)?;
         let attrs = self.client.lstat(remote).await?.attrs;
         if !attrs.is_regular() {
             return Err(TransferError::NotFile);
+        }
+        if original.is_some() {
+            self.confirm().await?;
         }
         self.progress(0, attrs.size).await?;
         let dir = directory.to_path_buf();
@@ -380,16 +480,60 @@ impl Item<'_> {
         let closed = self.client.close(handle).await;
         let flushed = output.flush().await;
         drop(output);
-        copied?;
+        let digest = copied?;
         closed?;
         flushed?;
-        if self.cancelled() {
-            return Err(TransferError::Cancelled);
-        }
-        spawn_blocking(move || temp.persist_noclobber(local))
-            .await
-            .map_err(|_| TransferError::Uncertain)?
+        self.committing(digest).await?;
+        let cancel = self.cancel.clone();
+        spawn_blocking(move || {
+            // Recheck here, after waiting for a blocking worker, immediately
+            // before publishing the staged file.
+            if local_stamp(std::fs::symlink_metadata(&local))? != original {
+                return Err(TransferError::Changed);
+            }
+            if cancel.is_closed() || !cancel.is_empty() {
+                return Err(TransferError::Cancelled);
+            }
+            if original.is_some() {
+                temp.persist(local)
+            } else {
+                temp.persist_noclobber(local)
+            }
             .map_err(|error| error.error.into())
+        })
+        .await
+        .map_err(|_| TransferError::Uncertain)?
+    }
+}
+
+// Catch changes reported by the filesystem between confirmation and commit.
+// SFTP v3 doesn't provide a conditional replace against an inode/version.
+#[derive(PartialEq)]
+struct RemoteStamp {
+    size: Option<u64>,
+    modified: Option<u32>,
+    permissions: Option<u32>,
+}
+
+#[derive(PartialEq)]
+struct LocalStamp {
+    size: u64,
+    modified: SystemTime,
+    created: Option<SystemTime>,
+}
+
+fn local_stamp(
+    metadata: io::Result<std::fs::Metadata>,
+) -> Result<Option<LocalStamp>, TransferError> {
+    match metadata {
+        Ok(meta) if meta.is_file() => Ok(Some(LocalStamp {
+            size: meta.len(),
+            modified: meta.modified()?,
+            created: meta.created().ok(),
+        })),
+        Ok(_) => Err(TransferError::NotFile),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

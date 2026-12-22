@@ -159,12 +159,25 @@ impl Tem {
                     .await;
             }
         });
+        // Reauthentication may open a different account. Keep the old queue
+        // only on a manual reconnect to the same user, host and port.
+        let mut transfers = self
+            .remote
+            .as_mut()
+            .filter(|old| {
+                old.ended()
+                    && old.target.address == target.address
+                    && old.target.username == target.username
+            })
+            .map(|old| std::mem::take(&mut old.transfers))
+            .unwrap_or_default();
+        transfers.stop();
         self.remote = Some(Remote {
             target,
             screen: Screen::new(grid),
             shell,
             files: Default::default(),
-            transfers: Default::default(),
+            transfers,
             state: State::Opening,
             grid,
             _pump: pump,

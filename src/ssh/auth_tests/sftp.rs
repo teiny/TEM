@@ -2,11 +2,17 @@
 mod transfers;
 
 use super::*;
-use russh_sftp::protocol::{
-    Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status,
-    StatusCode,
+use russh_sftp::{
+    extensions::{POSIX_RENAME, PosixRenameExtension},
+    protocol::{
+        Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Packet, SftpHandle, SftpString,
+        Status, StatusCode, Version,
+    },
 };
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+};
 
 pub(crate) type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
 
@@ -18,15 +24,10 @@ pub(super) enum Service {
 
 impl Service {
     pub(super) fn with_pauses(pause: Option<Pause>, write_pause: Option<Pause>) -> Self {
-        let files = BTreeMap::from([
-            ("/read me.txt".into(), b"hello, world!".to_vec()),
-            ("/中文 目录/测试 文件.txt".into(), vec![b'x'; 42]),
-        ]);
         Self::Browse(Tree {
-            page: 0,
             pause,
             write_pause,
-            files: Arc::new(Mutex::new(files)),
+            ..Tree::new()
         })
     }
 
@@ -38,17 +39,73 @@ impl Service {
             page: 0,
             pause: state.pause.take(),
             write_pause: state.write_pause.take(),
+            read_pause: state.read_pause.take(),
+            rename: state.rename,
             files: state.files.clone(),
         };
         russh_sftp::server::run(channel.into_stream(), tree).await;
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rename {
+    Normal,
+    NoExtension,
+    LostReply,
+    LostReplyAndChanged,
+}
+
 pub(super) struct Tree {
     page: usize,
     pause: Option<Pause>,
     write_pause: Option<Pause>,
+    read_pause: Option<Pause>,
+    rename: Rename,
     files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+}
+
+impl Tree {
+    fn new() -> Self {
+        let files = BTreeMap::from([
+            ("/read me.txt".into(), b"hello, world!".to_vec()),
+            ("/中文 目录/测试 文件.txt".into(), vec![b'x'; 42]),
+        ]);
+        Self {
+            page: 0,
+            pause: None,
+            write_pause: None,
+            read_pause: None,
+            rename: Rename::Normal,
+            files: Arc::new(Mutex::new(files)),
+        }
+    }
+
+    fn commit(
+        &self,
+        id: u32,
+        from: SftpString,
+        to: SftpString,
+        replace: bool,
+    ) -> Result<Status, StatusCode> {
+        let mut files = self.files.lock().unwrap();
+        let name = to.into_string().unwrap();
+        if !replace && files.contains_key(&name) {
+            return Err(StatusCode::Failure);
+        }
+        let data = files
+            .remove(from.to_str().unwrap())
+            .ok_or(StatusCode::NoSuchFile)?;
+        files.insert(name.clone(), data);
+        // The rename already happened. A later writer can leave different
+        // bytes with the same length before the client reads the target back.
+        if self.rename == Rename::LostReplyAndChanged {
+            files.get_mut(&name).unwrap()[0] ^= 1;
+        }
+        if matches!(self.rename, Rename::LostReply | Rename::LostReplyAndChanged) {
+            return Err(StatusCode::ConnectionLost);
+        }
+        Ok(ok(id))
+    }
 }
 
 fn file(name: &str, mode: u32, size: u64) -> File {
@@ -80,6 +137,14 @@ impl russh_sftp::server::Handler for Tree {
 
     fn unimplemented(&self) -> StatusCode {
         StatusCode::OpUnsupported
+    }
+
+    async fn init(&mut self, _: u32, _: HashMap<String, String>) -> Result<Version, StatusCode> {
+        let mut version = Version::new();
+        if self.rename != Rename::NoExtension {
+            version.extensions.insert(POSIX_RENAME.into(), "1".into());
+        }
+        Ok(version)
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
@@ -151,6 +216,12 @@ impl russh_sftp::server::Handler for Tree {
         offset: u64,
         len: u32,
     ) -> Result<Data, StatusCode> {
+        if offset != 0
+            && let Some((started, resume)) = self.read_pause.take()
+        {
+            started.send(()).unwrap();
+            resume.await.unwrap();
+        }
         let files = self.files.lock().unwrap();
         let file = files
             .get(handle_path(&handle))
@@ -195,18 +266,29 @@ impl russh_sftp::server::Handler for Tree {
         from: SftpString,
         to: SftpString,
     ) -> Result<Status, StatusCode> {
-        let mut files = self.files.lock().unwrap();
-        if files.contains_key(to.to_str().unwrap()) {
-            return Err(StatusCode::Failure);
+        self.commit(id, from, to, false)
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<Packet, StatusCode> {
+        if request != POSIX_RENAME || self.rename == Rename::NoExtension {
+            return Err(StatusCode::OpUnsupported);
         }
-        let data = files
-            .remove(from.to_str().unwrap())
-            .ok_or(StatusCode::NoSuchFile)?;
-        files.insert(to.into_string().unwrap(), data);
-        Ok(ok(id))
+        let paths = russh_sftp::de::from_bytes::<PosixRenameExtension>(&mut data.into())
+            .map_err(|_| StatusCode::BadMessage)?;
+        self.commit(id, paths.oldpath, paths.newpath, true)
+            .map(Packet::Status)
     }
 
     async fn remove(&mut self, id: u32, path: SftpString) -> Result<Status, StatusCode> {
+        assert!(
+            path.to_str().unwrap().ends_with(".part"),
+            "only staging files may be removed"
+        );
         self.files
             .lock()
             .unwrap()

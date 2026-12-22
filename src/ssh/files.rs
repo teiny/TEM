@@ -73,6 +73,11 @@ pub(super) struct Transfer {
     pub cancelled: Receiver<()>,
 }
 
+struct Session {
+    client: RawSftpSession,
+    posix_rename: bool,
+}
+
 // The shell owns the lifetime of this loop and of the active batch. SFTP
 // request IDs let a directory refresh share its channel with a file copy.
 pub(super) async fn serve(
@@ -80,7 +85,7 @@ pub(super) async fn serve(
     requests: &Receiver<Request>,
     transfers: &Receiver<Transfer>,
 ) {
-    let mut cached: Option<Arc<RawSftpSession>> = None;
+    let mut cached: Option<Arc<Session>> = None;
     let mut active = JoinSet::new();
     let mut closing = false;
     loop {
@@ -98,6 +103,7 @@ pub(super) async fn serve(
                         Ok(client) => cached = Some(Arc::new(client)),
                         Err(error) => {
                             let reason = match error {
+                                _ if batch.verify.is_some() => TransferError::Uncertain,
                                 FileError::Timeout => TransferError::Timeout,
                                 FileError::PermissionDenied => TransferError::PermissionDenied,
                                 _ => TransferError::Disconnected,
@@ -110,9 +116,9 @@ pub(super) async fn serve(
                         }
                     }
                 }
-                let client = cached.as_ref().unwrap().clone();
+                let session = cached.as_ref().unwrap().clone();
                 active.spawn(async move {
-                    transfer::run(&client, batch, &events, &cancelled).await
+                    transfer::run(&session.client, session.posix_rename, batch, &events, &cancelled).await
                 });
                 continue;
             }
@@ -134,7 +140,7 @@ pub(super) async fn serve(
             continue;
         }
         closing = false;
-        let client = match cached.take() {
+        let session = match cached.take() {
             Some(client) => client,
             None => match open(connection, &reply).await {
                 Ok(client) => Arc::new(client),
@@ -148,7 +154,7 @@ pub(super) async fn serve(
             biased;
             // Cancelling a listing must not discard the shared transfer channel.
             _ = reply.closed(), if active.is_empty() => continue,
-            result = timeout(Duration::from_secs(30), list(&client, path)) => {
+            result = timeout(Duration::from_secs(30), list(&session.client, path)) => {
                 result.unwrap_or(Err(FileError::Timeout))
             }
         };
@@ -157,7 +163,7 @@ pub(super) async fn serve(
             Ok(_)
                 | Err(FileError::PermissionDenied | FileError::NotFound | FileError::NotDirectory)
         ) {
-            cached = Some(client);
+            cached = Some(session);
         }
         let _ = reply.try_send(result);
     }
@@ -166,7 +172,7 @@ pub(super) async fn serve(
 async fn open<T>(
     connection: &client::Handle<HostCheck>,
     reply: &Sender<T>,
-) -> Result<RawSftpSession, FileError> {
+) -> Result<Session, FileError> {
     let limit = Duration::from_secs(10);
     let mut channel = timeout(limit, connection.channel_open_session())
         .await
@@ -205,7 +211,14 @@ async fn open<T>(
     if version.version != VERSION {
         return Err(FileError::Unsupported);
     }
-    Ok(client)
+    let posix_rename = version
+        .extensions
+        .get(russh_sftp::extensions::POSIX_RENAME)
+        .is_some_and(|version| version == "1");
+    Ok(Session {
+        client,
+        posix_rename,
+    })
 }
 
 fn unsafe_char(c: char) -> bool {

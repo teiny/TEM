@@ -23,7 +23,7 @@ same window. You can keep typing in the shell while files transfer.
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
-| SFTP transfers | Upload or download a batch of regular files, track individual progress, and cancel remaining transfers. TEM skips existing files at the destination. |
+| SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
 
 Windows is the first release target. CI builds the preview on Windows, macOS and Linux.
 
@@ -139,10 +139,18 @@ keep using the terminal. Browsing elsewhere does not change the destination.
 Choose **取消传输** (Cancel transfer) to cancel the remaining work.
 Completed files stay in place.
 
-TEM skips existing targets and writes new files through temporary files.
-If a connection drops during a transfer, check the destination before
-resending anything marked **待核实** (Needs verification). An interrupted
-upload can leave a temporary `.tem-*.part` file on the server.
+### Resolve conflicts and recover interrupted transfers
+
+- **目标已存在** (Target exists) — On the highlighted row, choose **跳过** (Skip) to keep the existing file or **覆盖** (Overwrite) to replace just that file. Overwriting a remote file requires the server's `posix-rename@openssh.com` extension. If it is unavailable, TEM leaves the original in place.
+- **待核实** (Needs verification) — If the server's final reply is lost, TEM tries to read back the destination and compare its SHA-256 digest with the bytes transferred. If the result is still uncertain, choose **核实** (Verify) to check again without writing. A matching size alone is insufficient.
+- **重试** (Retry) — Once the batch finishes and you have fixed the problem, choose Retry on the failed row. TEM uses the original directories and asks again before overwriting. It does not resend successful files or automatically retry uncertain ones.
+
+TEM writes to a temporary file in the destination directory first. Cancelling
+or losing the connection before the final rename leaves the original intact.
+An interrupted upload may leave a `.tem-*.part` file on the server.
+After a disconnect, use **重新连接** (Reconnect) with the same host, port and
+username to keep the queue. Closing the queue or starting a new batch discards
+its results.
 
 ## Tests
 
@@ -150,8 +158,8 @@ Run `cargo test --locked` for terminal and isolated SSH/SFTP tests. Host
 verification and authentication tests use a loopback listener, ephemeral
 keys, generated credentials and a temporary store. An in-memory SFTP tree
 and an echo shell exercise concurrent directory reads, batch round trips,
-cancellation, permission errors and channel restrictions without requiring
-an external server.
+overwrite decisions, cancellation, disconnects, lost replies, permission
+errors and channel restrictions without requiring an external server.
 
 On a Windows desktop, use the following command to check PowerShell and GPUI.
 
