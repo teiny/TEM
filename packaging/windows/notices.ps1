@@ -34,6 +34,7 @@ $dependencies = [string[]]$packages.Keys
 if (!$version -or !$dependencies.Count -or $dependencies.Count + 1 -ne $seen.Count) { throw 'Incomplete Cargo dependency graph.' }
 
 $index = [Text.StringBuilder]::new()
+$inventory = [Collections.Generic.List[object]]::new()
 $texts = [Text.StringBuilder]::new()
 $references = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 $missing = [Collections.Generic.List[string]]::new()
@@ -47,6 +48,12 @@ foreach ($label in $dependencies) {
     if (!$spdx) { $spdx = 'Not declared' }
     $repo = $package.repository
     if ($repo -notmatch '^https?://[^/@\s]+/') { $repo = 'Not provided' }
+    $inventory.Add([pscustomobject]@{
+        Package = $package.name
+        Version = $package.version
+        License = $spdx
+        Repository = $repo
+    })
     [void]$index.AppendLine().AppendLine($label).AppendLine("  SPDX  $spdx").AppendLine("  Repository  $repo")
 
     $dir = [IO.Path]::GetDirectoryName($package.manifest_path)
@@ -110,5 +117,9 @@ foreach ($label in $missing) { [void]$result.AppendLine("  - $label") }
 $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir))
 $file = Join-Path $output.FullName 'THIRD-PARTY-NOTICES.txt'
 [IO.File]::WriteAllText($file, $result.ToString(), $encoding)
+$csv = if ($PSVersionTable.PSVersion.Major -lt 6) {
+    $inventory | ConvertTo-Csv -NoTypeInformation
+} else { $inventory | ConvertTo-Csv }
+[IO.File]::WriteAllLines((Join-Path $output.FullName 'THIRD-PARTY.csv'), [string[]]$csv, $encoding)
 if ($missing.Count) { throw "Missing license text for $($missing -join ', '). See the review list in the notices." }
 Get-Item -LiteralPath $file

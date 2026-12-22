@@ -13,6 +13,10 @@ include = [
     "/rust-toolchain.toml",
     "/README.md",
     "/README.zh-CN.md",
+    "/CONTRIBUTING.md",
+    "/RELEASE_NOTES.md",
+    "/SECURITY.md",
+    "/packaging/windows/**",
     "/LICENSE",
 ]
 

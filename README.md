@@ -233,6 +233,12 @@ cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact
 The test runs Vim in a temporary directory behind a loopback SSH connection,
 edits a file, resizes the terminal and verifies the saved contents.
 
+## Project resources
+
+[0.1.0 candidate notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
+
 ## License
 
 TEM is licensed under the [GNU Affero General Public License v3.0](LICENSE).
+See the [Windows x64 dependency licenses](packaging/windows/THIRD-PARTY.csv) for package names,
+versions and declared licenses. The MSI includes the full `THIRD-PARTY-NOTICES.txt` alongside `tem.exe`.

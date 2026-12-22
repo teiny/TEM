@@ -191,6 +191,12 @@ cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact
 
 测试通过本机回环 SSH 连接在临时目录中运行 Vim，编辑文件、调整终端大小，并核对保存的内容。
 
+## 项目资料
+
+[0.1.0 候选版说明](RELEASE_NOTES.md#简体中文) · [贡献指南](CONTRIBUTING.md#简体中文) · [私密反馈安全问题](SECURITY.md#简体中文)
+
 ## 开源协议
 
 TEM 采用 [GNU Affero 通用公共许可证第 3 版（AGPL-3.0）](LICENSE)。
+[Windows x64 第三方许可清单](packaging/windows/THIRD-PARTY.csv)列出了依赖包、版本和声明的许可证。
+安装后可在 `tem.exe` 所在目录查看含许可正文的 `THIRD-PARTY-NOTICES.txt`。
