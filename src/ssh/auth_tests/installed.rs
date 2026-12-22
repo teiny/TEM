@@ -15,6 +15,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
             WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+            WM_PAINT,
         },
     },
 };
@@ -93,6 +94,7 @@ impl Desktop {
 
     async fn click(&mut self, x: i32, y: i32) {
         let point = ((y << 16) | x) as isize;
+        self.post(WM_PAINT, 0, 0);
         self.post(WM_MOUSEMOVE, 0, point);
         self.post(WM_LBUTTONDOWN, 1, point);
         self.post(WM_LBUTTONUP, 0, point);
@@ -100,6 +102,9 @@ impl Desktop {
     }
 
     async fn submit(&mut self, text: &str) {
+        // GPUI registers the focused field's input handler during paint.
+        // Queue that frame ahead of WM_CHAR even when vsync is throttled.
+        self.post(WM_PAINT, 0, 0);
         for unit in text.encode_utf16() {
             self.post(WM_CHAR, unit as usize, 1);
         }
@@ -122,9 +127,7 @@ impl Drop for Desktop {
 #[tokio::test]
 #[ignore = "requires an installed TEM and an interactive Windows desktop"]
 async fn installed_desktop_round_trip() {
-    let Some(path) = std::env::var_os("TEM_INSTALLED_EXE").map(PathBuf::from) else {
-        return;
-    };
+    let path = PathBuf::from(std::env::var_os("TEM_INSTALLED_EXE").expect("set TEM_INSTALLED_EXE"));
     assert!(path.is_absolute() && path.is_file());
     assert!(
         path.file_name()
