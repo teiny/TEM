@@ -1,4 +1,4 @@
-//! Local TCP forwards are owned by the authenticated tab, not the dialog.
+//! Local TCP forwards belong to the SSH session in a terminal pane.
 #[cfg(all(test, windows))]
 pub(crate) mod desktop_test;
 mod input;
@@ -367,8 +367,8 @@ impl Render for Ports {
                 );
             } else {
                 let note = tr(
-                    "关闭面板后继续转发。断开会话或关闭标签会停止转发。",
-                    "Forwarding continues when this panel closes and stops when the session or tab closes.",
+                    "关闭面板后继续转发。断开会话或关闭窗格会停止转发。",
+                    "Forwarding continues when this panel closes and stops when the session or pane closes.",
                 );
                 content = content
                     .child(list)

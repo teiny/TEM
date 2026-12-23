@@ -20,6 +20,7 @@ pub(crate) struct Layout {
     pub overlay: bool,
     pub tab: bool,
     pub queue_height: Pixels,
+    pub area: Size<Pixels>,
     pub grid: GridSize,
 }
 
@@ -29,20 +30,22 @@ impl Layout {
         let rail = size.width >= px(460.);
         let tab = rail && size.height >= px(300.);
         let overlay = open && size.width < px(700.);
-        let mut width = size.width - px(2. * PADDING);
+        let mut width = size.width;
         if rail {
             width -= px(RAIL);
         }
         if open && !overlay {
             width -= px(PANEL);
         }
-        let height = size.height - px(2. * PADDING + STATUS_HEIGHT + if tab { TAB } else { 0. });
+        let height = size.height - px(STATUS_HEIGHT + if tab { TAB } else { 0. });
+        let pad = px(2. * PADDING);
         Self {
             rail,
             tab,
             overlay,
             queue_height: px(0.),
-            grid: GridSize::fit(width, height),
+            area: gpui::size(width.max(px(0.)), height.max(px(0.))),
+            grid: GridSize::fit(width - pad, height - pad),
         }
     }
 }

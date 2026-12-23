@@ -1,56 +1,112 @@
-//! Switch the rendered view, never the input/output channels of a session.
+//! Tabs share window chrome, but each pane owns a complete terminal session.
 #[cfg(all(test, windows))]
 pub(crate) mod desktop_test;
+mod panes;
+mod split;
 
 use crate::{
     SHELL, Tem,
     explorer::{Hint, Icon, icon},
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
+    i18n::tr,
     screen::BACKGROUND,
 };
-use gpui::{Context, Div, Entity, KeyDownEvent, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, KeyDownEvent, Pixels, Point, Window, div, prelude::*, px, rgb};
+use split::{Axis, Divider, Tree};
+
+const MAX_PANES: usize = 8;
+
+struct Tab {
+    panes: Vec<Entity<Tem>>,
+    focused: usize,
+    tree: Tree,
+}
+
+impl Tab {
+    fn new(pane: Entity<Tem>) -> Self {
+        Self {
+            panes: vec![pane],
+            focused: 0,
+            tree: Tree::default(),
+        }
+    }
+
+    fn current(&self) -> &Entity<Tem> {
+        &self.panes[self.focused]
+    }
+
+    fn split(&mut self, axis: Axis, pane: Entity<Tem>) {
+        self.tree.split(self.focused, axis);
+        self.focused += 1;
+        self.panes.insert(self.focused, pane);
+    }
+
+    fn close(&mut self, index: usize) {
+        self.tree.close(index);
+        self.panes.remove(index);
+        if index < self.focused || self.focused == self.panes.len() {
+            self.focused -= 1;
+        }
+    }
+}
 
 pub(crate) struct Workspace {
-    tabs: Vec<Entity<Tem>>,
+    tabs: Vec<Tab>,
     active: usize,
+    drag: Option<(Divider, Point<Pixels>)>,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     New,
     Select(usize),
-    Close(usize),
+    CloseTab(usize),
+    Split(Axis),
+    Focus(usize),
+    ClosePane(usize),
 }
 
 impl Workspace {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            tabs: vec![Self::tab(window, cx)],
+            tabs: vec![Tab::new(Self::pane(window, cx))],
             active: 0,
+            drag: None,
         }
     }
 
-    fn tab(window: &mut Window, cx: &mut Context<Self>) -> Entity<Tem> {
+    fn pane(window: &mut Window, cx: &mut Context<Self>) -> Entity<Tem> {
         let parent = cx.weak_entity();
         cx.new(|cx| {
-            let mut tab = Tem::new(window, cx);
-            tab.workspace = Some(parent);
-            tab
+            let mut pane = Tem::new(window, cx);
+            pane.workspace = Some(parent);
+            pane
         })
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let old = self.tabs[self.active].read(cx);
+        let tab = &mut self.tabs[self.active];
+        let old = tab.current().read(cx);
         if old.dialog_open() || !old.composition.text.is_empty() {
             return;
         }
+        self.drag = None;
+        let action = match action {
+            Action::ClosePane(0) if tab.panes.len() == 1 => Action::CloseTab(self.active),
+            action => action,
+        };
         match action {
+            Action::Split(axis) if tab.panes.len() < MAX_PANES => {
+                tab.split(axis, Self::pane(window, cx));
+            }
+            Action::Focus(index) if index < tab.panes.len() => tab.focused = index,
+            Action::ClosePane(index) if index < tab.panes.len() => tab.close(index),
             Action::New => {
-                self.tabs.push(Self::tab(window, cx));
+                self.tabs.push(Tab::new(Self::pane(window, cx)));
                 self.active = self.tabs.len() - 1;
             }
             Action::Select(index) if index < self.tabs.len() => self.active = index,
-            Action::Close(index) if index < self.tabs.len() => {
+            Action::CloseTab(index) if index < self.tabs.len() => {
                 if self.tabs.len() == 1 {
                     window.remove_window();
                     return;
@@ -62,27 +118,35 @@ impl Workspace {
             }
             _ => return,
         }
-        let tab = self.tabs[self.active].read(cx);
-        let focus = tab
+        let pane = self.tabs[self.active].current().read(cx);
+        let focus = pane
             .find
             .as_ref()
-            .map_or(&tab.focus, |bar| &bar.read(cx).focus)
+            .map_or(&pane.focus, |bar| &bar.read(cx).focus)
             .clone();
         window.focus(&focus, cx);
         window.notify_text_input_changed(&focus);
+        window.invalidate_character_coordinates();
         cx.notify();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let mods = key.modifiers;
-        if !mods.control || mods.alt || mods.platform {
+        if !mods.control || mods.platform {
             return;
         }
-        let action = match (key.key.as_str(), mods.shift) {
-            ("t", true) => Action::New,
-            ("w", true) => Action::Close(self.active),
-            ("tab", previous) => {
+        let tab = &self.tabs[self.active];
+        let action = match (key.key.as_str(), mods.shift, mods.alt) {
+            ("t", true, false) => Action::New,
+            ("w", true, false) => Action::ClosePane(tab.focused),
+            ("d", true, false) => Action::Split(Axis::Right),
+            ("s", true, false) => Action::Split(Axis::Down),
+            ("left" | "right", false, true) if tab.panes.len() > 1 => {
+                let n = tab.panes.len();
+                Action::Focus((tab.focused + if key.key == "left" { n - 1 } else { 1 }) % n)
+            }
+            ("tab", previous, false) => {
                 let n = self.tabs.len();
                 Action::Select((self.active + if previous { n - 1 } else { 1 }) % n)
             }
@@ -100,7 +164,11 @@ impl Render for Workspace {
         div()
             .size_full()
             .capture_key_down(cx.listener(Self::key_down))
-            .child(self.tabs[self.active].clone())
+            .relative()
+            .child(self.tabs[self.active].current().clone())
+            .when(self.tabs[self.active].panes.len() > 1, |d| {
+                d.child(self.drag_listener(cx))
+            })
     }
 }
 
@@ -124,14 +192,30 @@ impl Tem {
             .bg(rgb(CHROME))
             .text_size(px(12.))
             .overflow_hidden();
-        for (index, entity) in ws.tabs.iter().enumerate() {
+        for (index, group) in ws.tabs.iter().enumerate() {
             let selected = index == ws.active;
-            let tab = if selected { self } else { entity.read(cx) };
+            let tab = if selected {
+                self
+            } else {
+                group.current().read(cx)
+            };
+            let count = group.panes.len();
             let label = match &tab.remote {
                 Some(r) => format!("{}@{}", r.target.username, r.target.address),
+                None if count > 1 => tr(
+                    format!("终端组 {}", index + 1),
+                    format!("Terminal Group {}", index + 1),
+                ),
                 None => format!("{SHELL} {}", index + 1),
             };
-            let title = label.clone();
+            let title = if count > 1 {
+                tr(
+                    format!("{label} · {count} 个窗格"),
+                    format!("{label} · {count} panes"),
+                )
+            } else {
+                label.clone()
+            };
             strip = strip.child(
                 div()
                     .id(("tab", index))
@@ -170,6 +254,21 @@ impl Tem {
                             .text_ellipsis_middle()
                             .child(label),
                     )
+                    .when(count > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(17.))
+                                .rounded_full()
+                                .bg(rgb(if selected { 0x37373d } else { 0x303030 }))
+                                .text_size(px(11.))
+                                .text_color(rgb(FOREGROUND))
+                                .child(count.to_string()),
+                        )
+                    })
                     .child(
                         div()
                             .id("close-tab")
@@ -177,9 +276,56 @@ impl Tem {
                             .p_1()
                             .rounded_sm()
                             .hover(|s| s.bg(rgb(0x444444)))
-                            .on_click(click(Action::Close(index)))
+                            .tooltip(move |_, cx| {
+                                let label = if count > 1 {
+                                    tr("关闭标签及所有窗格", "Close Tab and All Panes")
+                                } else {
+                                    tr("关闭标签", "Close Tab")
+                                };
+                                cx.new(|_| Hint(label.into())).into()
+                            })
+                            .on_click(click(Action::CloseTab(index)))
                             .child(icon(Icon::Close, 13., FOREGROUND)),
                     ),
+            );
+        }
+        let enabled = ws.tabs[ws.active].panes.len() < MAX_PANES;
+        for (axis, glyph, title) in [
+            (
+                Axis::Right,
+                Icon::SplitRight,
+                tr("向右拆分  Ctrl+Shift+D", "Split Right  Ctrl+Shift+D"),
+            ),
+            (
+                Axis::Down,
+                Icon::SplitDown,
+                tr("向下拆分  Ctrl+Shift+S", "Split Down  Ctrl+Shift+S"),
+            ),
+        ] {
+            let hint = if enabled {
+                title
+            } else {
+                tr("每个标签最多 8 个窗格", "Up to 8 panes per tab")
+            };
+            strip = strip.child(
+                div()
+                    .id(title)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(30.))
+                    .tooltip(move |_, cx| cx.new(|_| Hint(hint.into())).into())
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x383838)))
+                            .on_click(click(Action::Split(axis)))
+                    })
+                    .child(icon(
+                        glyph,
+                        17.,
+                        if enabled { FOREGROUND } else { 0x555555 },
+                    )),
             );
         }
         strip.child(

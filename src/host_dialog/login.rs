@@ -376,7 +376,7 @@ impl HostDialog {
                     cx.notify();
                     return;
                 }
-                let grid = parent.read(cx).layout(window).grid;
+                let grid = parent.read(cx).pane_grid(window, cx);
                 match status.and_then(|()| attempt.open_shell(grid.cols, grid.rows)) {
                     Ok((shell, events)) => {
                         let _ = this.parent.update(cx, |tem, cx| {

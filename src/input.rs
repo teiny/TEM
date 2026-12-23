@@ -80,6 +80,11 @@ impl EntityInputHandler for Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Native text input can still point to the previous pane until the
+        // next frame installs the newly focused terminal's handler.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         self.unmark_text(window, cx);
         if !text.is_empty() && !self.layout(window).overlay {
             self.send(text.as_bytes());
@@ -94,7 +99,11 @@ impl EntityInputHandler for Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dialog_open() || !self.interactive() || self.layout(window).overlay {
+        if !self.focus.is_focused(window)
+            || self.dialog_open()
+            || !self.interactive()
+            || self.layout(window).overlay
+        {
             return;
         }
         self.composition.update(text, selection);
@@ -230,7 +239,7 @@ impl Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.dialog_open() {
+        if self.dialog_open() || !self.focus.contains_focused(window, cx) {
             return;
         }
         let stroke = &event.keystroke;

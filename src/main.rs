@@ -245,10 +245,15 @@ impl Tem {
     }
 }
 
-impl Render for Tem {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = self.layout(window);
-        let grid = layout.grid;
+impl Tem {
+    fn terminal_surface(
+        &mut self,
+        grid: GridSize,
+        active: bool,
+        covered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (gpui::Div, GridSize) {
         if self.screen.resize(grid) {
             self.grid = grid;
             if let Some(session) = &self.session {
@@ -269,20 +274,43 @@ impl Render for Tem {
         let terminal = canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| {
-                window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                if active {
+                    window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+                }
                 view.update(cx, |this, cx| {
                     this.bounds = bounds;
                     this.active_screen().paint(
                         bounds,
                         &this.composition,
-                        this.interactive() && !layout.overlay,
+                        active && this.interactive() && !covered,
                         window,
                         cx,
                     );
                 });
             },
         );
+        let surface = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .p(px(PADDING))
+            .overflow_hidden()
+            .cursor(CursorStyle::IBeam)
+            .when(active, |d| {
+                d.on_mouse_down(MouseButton::Left, cx.listener(Self::select))
+                    .on_mouse_move(cx.listener(Self::drag))
+            })
+            .on_scroll(cx.listener(Self::scroll))
+            .child(terminal.size_full())
+            .when(active, |d| d.children(self.find.clone()));
+        (surface, grid)
+    }
+}
 
+impl Render for Tem {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let layout = self.layout(window);
+        let (terminals, grid) = self.terminal_area(&layout, window, cx);
         let body = div()
             .relative()
             .flex_1()
@@ -310,20 +338,7 @@ impl Render for Tem {
                             .flex_col()
                             .min_w_0()
                             .when(layout.tab, |d| d.child(self.tab_strip(cx)))
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .p(px(PADDING))
-                                    .overflow_hidden()
-                                    .cursor(CursorStyle::IBeam)
-                                    .on_mouse_down(MouseButton::Left, cx.listener(Self::select))
-                                    .on_mouse_move(cx.listener(Self::drag))
-                                    .on_scroll(cx.listener(Self::scroll))
-                                    .child(terminal.size_full())
-                                    .children(self.find.clone()),
-                            )
+                            .child(terminals)
                             .children(self.transfer_panel(&layout, cx)),
                     )
                     .when(layout.overlay, |d| d.child(self.file_panel(&layout, cx))),

@@ -1,4 +1,6 @@
 //! Exercise production shortcuts and input routing with two independent SSH peers.
+mod splits;
+
 use super::Workspace;
 use crate::{
     Tem, explorer::tab_test as files, frame, ssh::auth_tests::tabs, windows_test::visible,
@@ -29,7 +31,7 @@ async fn wait(handle: Handle, cx: &mut AsyncApp, check: impl Fn(&Tem) -> bool, w
             .timer(Duration::from_millis(50))
             .await;
         if handle
-            .update(cx, |ws, _, cx| check(ws.tabs[ws.active].read(cx)))
+            .update(cx, |ws, _, cx| check(ws.tabs[ws.active].current().read(cx)))
             .unwrap()
         {
             return;
@@ -41,7 +43,7 @@ async fn wait(handle: Handle, cx: &mut AsyncApp, check: impl Fn(&Tem) -> bool, w
 fn enter(handle: Handle, cx: &mut AsyncApp, text: &str) {
     handle
         .update(cx, |ws, window, cx| {
-            ws.tabs[ws.active].update(cx, |tem, cx| {
+            ws.tabs[ws.active].current().update(cx, |tem, cx| {
                 assert!(tem.focus.is_focused(window));
                 tem.replace_text_in_range(None, text, window, cx);
             });
@@ -76,7 +78,7 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
         handle
             .update(cx, |ws, window, cx| {
                 assert_eq!((ws.active, ws.tabs.len()), (index, index + 1));
-                ws.tabs[index].update(cx, |tem, cx| {
+                ws.tabs[index].current().update(cx, |tem, cx| {
                     let grid = tem.layout(window).grid;
                     tem.attach_shell(host.target, grid, host.shell, host.events, cx);
                 });
@@ -100,7 +102,7 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
         if index == 1 {
             handle
                 .update(cx, |ws, w, cx| {
-                    ws.tabs[index].update(cx, |tem, cx| {
+                    ws.tabs[index].current().update(cx, |tem, cx| {
                         files::prepare(tem, dir.path().to_owned(), w, cx)
                     });
                 })
@@ -108,7 +110,9 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
             wait(handle, cx, files::ready, "remote listing").await;
             handle
                 .update(cx, |ws, w, cx| {
-                    ws.tabs[index].update(cx, |tem, cx| files::upload(tem, w, cx));
+                    ws.tabs[index]
+                        .current()
+                        .update(cx, |tem, cx| files::upload(tem, w, cx));
                 })
                 .unwrap();
             wait(handle, cx, files::paused, "upload progress").await;
@@ -116,7 +120,7 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
         press(handle, cx, "ctrl-shift-f").await;
         let find = handle
             .update(cx, |ws, _, cx| {
-                ws.tabs[index].read(cx).find.clone().unwrap()
+                ws.tabs[index].current().read(cx).find.clone().unwrap()
             })
             .unwrap();
         AnyWindowHandle::from(handle)
@@ -134,8 +138,8 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
     handle
         .update(cx, |ws, window, cx| {
             assert_eq!(ws.active, 0);
-            let a = ws.tabs[0].read(cx);
-            let b = ws.tabs[1].read(cx);
+            let a = ws.tabs[0].current().read(cx);
+            let b = ws.tabs[1].current().read(cx);
             assert!(files::idle(a) && files::paused(b));
             assert!(!visible(a).contains("beta") && !visible(b).contains("alpha"));
             for (tab, expected, count, focused) in [(a, "alpha", 1, true), (b, "beta", 2, false)] {
@@ -152,7 +156,7 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
     handle
         .update(cx, |ws, w, cx| {
             assert_eq!((ws.active, ws.tabs.len()), (0, 1));
-            let tem = ws.tabs[0].read(cx);
+            let tem = ws.tabs[0].current().read(cx);
             assert!(files::paused(tem));
             assert!(tem.find.as_ref().unwrap().read(cx).focus.is_focused(w));
         })
@@ -171,4 +175,5 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
     handle.update(cx, |_, w, _| w.remove_window()).unwrap();
     finished.recv().await.expect("second SSH connection leaked");
     println!("Independent SSH tabs, focus, search, close during SFTP upload and cleanup OK");
+    splits::exercise(cx).await;
 }

@@ -8,6 +8,8 @@ pub(crate) enum Icon {
     Remote,
     Host,
     Sidebar,
+    SplitRight,
+    SplitDown,
     Minimize,
     Maximize,
     Restore,
@@ -61,6 +63,14 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                 Icon::Sidebar => {
                     line(2, 3, &[(22, 3), (22, 21), (2, 21), (2, 3)]);
                     line(9, 3, &[(9, 21)]);
+                }
+                Icon::SplitRight | Icon::SplitDown => {
+                    line(3, 4, &[(21, 4), (21, 20), (3, 20), (3, 4)]);
+                    if matches!(kind, Icon::SplitRight) {
+                        line(12, 4, &[(12, 20)]);
+                    } else {
+                        line(3, 12, &[(21, 12)]);
+                    }
                 }
                 Icon::Minimize => line(5, 12, &[(19, 12)]),
                 Icon::Maximize => line(5, 5, &[(19, 5), (19, 19), (5, 19), (5, 5)]),

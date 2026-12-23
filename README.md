@@ -25,7 +25,7 @@ same window. You can keep typing in the shell while files transfer.
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
 | Host bookmarks | Save, edit and delete connections. Search by name, host or username and reopen a saved connection after restarting TEM. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
-| Tabs and search | Switch between local terminals and SSH hosts. Each tab keeps its own output, search results and transfer queue. |
+| Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
 | SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
 | Interface language | Switch between English and Simplified Chinese in the status bar. TEM remembers the language on this device. |
@@ -74,14 +74,14 @@ To compile without launching the application, run `cargo build --locked`.
 
 Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
-shell exits, the last screen stays visible until you close the window.
+local shell exits, the last screen stays visible until you close its pane.
 
 ## First connection and transfer
 
 1. Choose **EN** at the bottom right if TEM opens in Chinese. Choose **中文** to switch back.
 2. Press `Ctrl+Shift+H`, enter the server address and press Enter. Compare the full fingerprint with the one provided by your administrator before choosing **Trust and Save**.
 3. Choose **Continue to Login**, enter your username, then use a password or select a private key. Choose **Log In**. Check the account and host in the status bar.
-4. Press `Ctrl+Shift+E`. Choose a writable destination in the remote pane. Select a small test file in the local pane and choose **Upload**. When it finishes, download it into a different local folder and compare the contents.
+4. Press `Ctrl+Shift+E`. Choose a writable destination in the remote section of the Explorer. Select a small test file in the local section and choose **Upload**. When it finishes, download it into a different local folder and compare the contents.
 
 ## Save a host
 
@@ -133,7 +133,7 @@ TEM does not save passwords, passphrases or copies of private keys.
 
 ## Connect through a jump host
 
-1. Open a local tab and press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the initial address field, `Ctrl+J` switches between this mode and **Direct**.
+1. In a local terminal, press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the initial address field, `Ctrl+J` switches between this mode and **Direct**.
 2. Enter the jump host, for example `gateway.example.org:22`. Verify its fingerprint and log in. TEM does not request a shell on this host.
 3. Enter the destination, for example `app.internal:2222`. If you opened a bookmark first, its details apply to this step. Check the destination's own fingerprint and log in with its credentials.
 
@@ -144,13 +144,13 @@ Bookmarks do not save the route. Select **Via Jump Host** each time you open one
 
 ## Forward a local TCP port
 
-1. In a connected SSH tab, click **Ports** in the status bar or press `Ctrl+Shift+P`.
+1. In a pane connected over SSH, click **Ports** in the status bar or press `Ctrl+Shift+P`.
 2. Set **Destination** to a host and port reachable from the final SSH host. For example, `localhost:8080` means port 8080 on that host. Use brackets for IPv6, as in `[::1]:8080`.
 3. Enter `18080` as the **Local port**, or leave it blank to pick a free port. Click **Forward Port** or press Enter. Connect your local client to the displayed address, for example `127.0.0.1:18080`.
 4. Press Esc to close the panel while forwarding continues. Open it again and click **Stop** to release the port and close its active connections.
 
 **Listening** means the local port is open. The SSH server connects to the destination for each incoming client.
-Each tab allows up to 16 forwards with 32 active clients per forward. Disconnecting or closing a tab stops its forwards.
+Each SSH session allows up to 16 forwards with 32 active clients per forward. Disconnecting or closing its pane stops that session's forwards.
 Reconnecting does not recreate them. TEM currently supports local TCP forwarding on `127.0.0.1` only.
 
 ## Work in a remote shell
@@ -160,7 +160,7 @@ The status bar shows the remote account, host and port. The local session
 continues running separately. Choose **Disconnect** to return to it.
 
 TEM requests an `xterm-256color` terminal and sends updated rows and columns
-when you resize the window. In Vim, use Esc to leave insert mode and
+when you resize the window or pane. In Vim, use Esc to leave insert mode and
 `Ctrl+V` for visual block mode. Use `Ctrl+Shift+V` to paste.
 
 If the shell exits or the connection drops, the last remote screen stays
@@ -169,12 +169,21 @@ to use the local terminal. To authenticate again, choose **Reconnect** or press 
 session with an empty terminal. It never replays commands from the previous
 session.
 
-## Switch sessions and search output
+## Use tabs, split panes and search
 
-- Choose **+** in the tab bar or press `Ctrl+Shift+T` to open a local terminal. Connect to another SSH host from there.
-- Click a tab or use `Ctrl+Tab` and `Ctrl+Shift+Tab` to cycle forward and backward. Check the account and host in the status bar before typing.
-- Press `Ctrl+Shift+F` to find literal text in the active terminal and its scrollback. Search ignores case. Enter and Shift+Enter move between matches. Esc returns focus to the terminal.
-- Choose **×** on a tab or press `Ctrl+Shift+W` to close the active tab. Its session and transfers stop. Other tabs keep running. Closing the last tab closes the window.
+Choose **+** in the tab bar or press `Ctrl+Shift+T` to open a new tab. Click a tab
+or use `Ctrl+Tab` and `Ctrl+Shift+Tab` to cycle forward and backward.
+
+To see two terminals at once, choose **Split Right** (`Ctrl+Shift+D`) or
+**Split Down** (`Ctrl+Shift+S`) in the tab bar. TEM opens and focuses a new local
+terminal to the right of or below the active pane. Press `Ctrl+Shift+H` there to
+start a separate SSH connection. You can split any pane again, up to eight panes
+per tab. Drag a divider to resize the panes.
+
+- Click a pane or cycle through panes with `Ctrl+Alt+Left` (previous) and `Ctrl+Alt+Right` (next). The title bar, status bar, Explorer and transfer queue follow the active pane. Check the account and host before typing.
+- Press `Ctrl+Shift+F` to find literal text in the active pane and its scrollback. Search ignores case. Enter and Shift+Enter move between matches. Esc returns focus to the terminal.
+- Click **×** in a pane's header to close just that pane, or press `Ctrl+Shift+W` to close the active pane. Its session, forwards and transfers stop. Closing the last pane closes the tab.
+- Click **×** on a tab to close all its panes. Closing the last tab closes the window.
 
 ## Browse local and remote files
 
@@ -205,7 +214,7 @@ or Shift-click to select a range. Directories and symbolic links are excluded.
 - Choose **Upload** in the local section to send files to the current remote directory.
 - Choose **Download** in the remote section to save files in the current local directory.
 
-TEM processes one batch at a time. The bottom panel shows the destination,
+Each pane processes one batch at a time. The bottom panel shows the destination,
 byte counts and status for each file. Click its heading to collapse it and
 keep using the terminal. Browsing elsewhere does not change the destination.
 Choose **Cancel** to cancel the remaining work.
@@ -230,7 +239,7 @@ its results.
 | --- | --- |
 | Authentication failed | Check the username and authentication method. For key login, select the matching private key and use its passphrase. |
 | Host Key Changed | Stop and check both fingerprints with the administrator. TEM blocks the connection and keeps the saved key. |
-| SFTP is unavailable | The SSH terminal still works. Ask the administrator whether the SFTP subsystem is enabled and another channel is allowed, then refresh the remote pane. |
+| SFTP is unavailable | The SSH terminal still works. Ask the administrator whether the SFTP subsystem is enabled and another channel is allowed, then refresh the remote file list. |
 | Local port in use | Stop the existing forward or leave the local port blank to request a free port. |
 | Forwarding refused | Check the SSH server's forwarding policy and destination. A failed forwarded connection leaves the shell and listener available. |
 
