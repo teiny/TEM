@@ -3,12 +3,16 @@ use std::path::PathBuf;
 use vault::CredentialsVault;
 use zeroize::Zeroizing;
 
+mod restore;
+
 #[derive(Default)]
 pub(super) struct Form {
     pub password: Zeroizing<String>,
     pub confirm: Zeroizing<String>,
     pub busy: bool,
     keys: Vec<PathBuf>,
+    source: Option<PathBuf>,
+    restore: Option<archive::Restore>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -16,14 +20,22 @@ pub(super) enum Action {
     Create,
     Unlock,
     Export,
+    Preview,
+    Restore,
 }
 
 impl Action {
+    fn needs_confirmation(self) -> bool {
+        matches!(self, Self::Create | Self::Export | Self::Restore)
+    }
+
     pub fn button(self) -> &'static str {
         match self {
             Self::Create => tr("创建凭据库", "Create Vault"),
             Self::Unlock => tr("解锁", "Unlock"),
             Self::Export => tr("加密导出…", "Export Encrypted…"),
+            Self::Preview => tr("解密并预览", "Decrypt and Preview"),
+            Self::Restore => tr("确认覆盖并恢复", "Overwrite and Restore"),
         }
     }
 }
@@ -37,10 +49,8 @@ impl BookmarkDialog {
             .join("credentials.temvault")
     }
 
-    fn import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(book) = self.book.clone() else {
-            return;
-        };
+    pub(super) fn import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let book = self.book.clone();
         w.focus(&self.focus, cx);
         let file = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -48,19 +58,29 @@ impl BookmarkDialog {
             multiple: false,
             prompt: Some(
                 tr(
-                    "选择 Electerm 或 TEM 书签 JSON",
-                    "Choose Electerm or TEM bookmarks JSON",
+                    "选择 TEM 备份 (.tem) 或书签 JSON",
+                    "Choose a TEM backup (.tem) or bookmarks JSON",
                 )
                 .into(),
             ),
         });
         self.picker = Some(cx.spawn(async move |view, cx| {
             let result = match file.await {
-                Ok(Ok(Some(paths))) => {
+                Ok(Ok(Some(mut paths))) => {
+                    let Some(path) = paths.pop() else { return };
+                    if path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tem"))
+                    {
+                        let _ = view.update_in(cx, |this, w, cx| {
+                            if this.mode == Mode::List {
+                                this.begin_restore(path, w, cx);
+                            }
+                        });
+                        return;
+                    }
                     cx.background_executor()
-                        .spawn(async move {
-                            paths.first().and_then(|p| exchange::preview(p, &book).ok())
-                        })
+                        .spawn(async move { exchange::preview(&path, book.as_ref()?).ok() })
                         .await
                 }
                 Ok(Ok(None)) => return,
@@ -76,8 +96,8 @@ impl BookmarkDialog {
                     this.mode(Mode::Import, cx);
                 } else {
                     this.error = Some(tr(
-                        "无法读取或没有可用的书签。请检查 JSON 格式和大小。",
-                        "No usable bookmarks. Check the JSON format and file size.",
+                        "无法读取书签。请选择 .tem 备份或检查书签 JSON。",
+                        "Cannot read bookmarks. Choose a .tem backup or check the JSON.",
                     ));
                     cx.notify();
                 }
@@ -240,7 +260,7 @@ impl BookmarkDialog {
     }
 
     pub(super) fn vault_cycle(&mut self, action: Action) {
-        let field = if action != Action::Unlock && self.cursor.field() == Field::Master {
+        let field = if action.needs_confirmation() && self.cursor.field() == Field::Master {
             Field::Confirm
         } else {
             Field::Master
@@ -280,11 +300,25 @@ impl BookmarkDialog {
             Action::Create => tr("创建加密凭据库", "Create Encrypted Vault"),
             Action::Unlock => tr("解锁凭据库", "Unlock Vault"),
             Action::Export => tr("导出用户数据", "Export User Data"),
+            Action::Preview => tr("打开加密备份", "Open Encrypted Backup"),
+            Action::Restore => tr("恢复用户数据", "Restore User Data"),
         };
         if self.protected.busy {
             return (title, div().child(tr("正在处理，请稍候…", "Working…")));
         }
         let mut body = div().flex().flex_col().gap_2();
+        if action == Action::Preview {
+            body = body.child(self.source_label()).child(tr(
+                "输入导出时设置的备份密码。预览不会更改本机数据。",
+                "Use the password set when exporting. Preview leaves local data unchanged.",
+            ));
+        }
+        if action == Action::Restore {
+            body = self.restore_preview(cx);
+            if !self.accepts_password() {
+                return (title, body);
+            }
+        }
         if action == Action::Export {
             let n = self.protected.keys.len();
             body = body
@@ -310,7 +344,10 @@ impl BookmarkDialog {
                 .child(
                     div()
                         .text_color(rgb(MUTED))
-                        .child(tr("仅可选入书签引用的私钥。未选择时只备份路径。", "Select only keys referenced by bookmarks. Otherwise only paths are included.")),
+                        .child(tr(
+                            "自动包含书签引用的 TEM 内部私钥。外部私钥需手动选入，否则仅保存路径。",
+                            "Includes TEM-managed keys used by bookmarks. For external keys, only paths are saved unless you select the files.",
+                        )),
                 );
             for key in self.protected.keys.iter().take(4) {
                 body = body.child(
@@ -328,22 +365,22 @@ impl BookmarkDialog {
                 )));
             }
         }
-        let label = if action == Action::Export {
-            tr("备份密码", "Password")
-        } else {
-            tr("主密码", "Password")
+        let label = match action {
+            Action::Export | Action::Preview => tr("备份密码", "Password"),
+            Action::Restore => tr("新主密码", "New master"),
+            _ => tr("主密码", "Password"),
         };
         body = body.child(self.line(
             Field::Master,
             label,
-            if action == Action::Unlock {
-                tr("输入主密码", "Enter master password")
-            } else {
-                tr("至少 12 个字符", "At least 12 characters")
+            match action {
+                Action::Unlock => tr("输入主密码", "Enter master password"),
+                Action::Preview => tr("输入备份密码", "Enter backup password"),
+                _ => tr("至少 12 个字符", "At least 12 characters"),
             },
             cx,
         ));
-        if action != Action::Unlock {
+        if action.needs_confirmation() {
             body = body
                 .child(self.line(
                     Field::Confirm,
@@ -382,14 +419,16 @@ impl BookmarkDialog {
         self.error = if action == Action::Export && current.is_none() && self.vault_path().exists()
         {
             Some(tr("请先解锁凭据库。", "Unlock the vault first."))
-        } else if form.password.trim().is_empty()
-            || (action != Action::Unlock && form.password.chars().count() < 12)
-        {
+        } else if !self.accepts_password() {
+            None
+        } else if form.password.trim().is_empty() {
+            Some(tr("请输入密码。", "Enter a password."))
+        } else if action.needs_confirmation() && form.password.chars().count() < 12 {
             Some(tr(
-                "请输入密码。新密码至少 12 个字符。",
-                "Enter a password. New passwords must have at least 12 characters.",
+                "新密码至少 12 个字符。",
+                "New passwords must have at least 12 characters.",
             ))
-        } else if action != Action::Unlock && form.password != form.confirm {
+        } else if action.needs_confirmation() && form.password != form.confirm {
             Some(tr("两次输入的密码不一致。", "Passwords do not match."))
         } else {
             None
@@ -397,6 +436,12 @@ impl BookmarkDialog {
         cx.notify();
         if self.error.is_some() {
             return;
+        }
+        if action == Action::Preview {
+            return self.decrypt_backup(cx);
+        }
+        if action == Action::Restore {
+            return self.apply_backup(cx);
         }
         let path = self.vault_path();
         let root = self.book.as_ref().unwrap().directory().to_owned();
@@ -434,6 +479,7 @@ impl BookmarkDialog {
                         Action::Create => CredentialsVault::create(path, &form.password).map(Some),
                         Action::Unlock => CredentialsVault::open(path, &form.password).map(Some),
                         Action::Export => archive::export(&root, &dest.unwrap(), &form.password, &form.keys, current.as_deref()).map(|_| None),
+                        Action::Preview | Action::Restore => unreachable!(),
                     }
                 })
                 .await;
@@ -457,6 +503,7 @@ impl BookmarkDialog {
                                 "导出失败。请选择新文件名，并检查所选私钥、权限和凭据库。",
                                 "Export failed. Choose a new filename and check keys, permissions and the vault.",
                             ),
+                            Action::Preview | Action::Restore => unreachable!(),
                         })
                     }
                 }

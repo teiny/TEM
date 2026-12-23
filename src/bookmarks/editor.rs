@@ -254,9 +254,22 @@ impl Render for BookmarkDialog {
                 )
             }
         };
+        let restoring = self.mode == Mode::Vault(backup::Action::Restore);
+        // Keep the explicit overwrite action visible as a long preview scrolls.
+        let body = if restoring {
+            div()
+                .id("restore-preview")
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body)
+                .into_any_element()
+        } else {
+            body.into_any_element()
+        };
         let actions =
             div()
                 .flex()
+                .flex_none()
                 .flex_wrap()
                 .justify_end()
                 .gap_2()
@@ -271,9 +284,18 @@ impl Render for BookmarkDialog {
                     )
                 })
                 .when_some(self.vault_action(), |d, action| {
-                    d.child(button(action.button(), true).on_click(
-                        cx.listener(move |this, _, _, cx| this.submit_protected(action, cx)),
-                    ))
+                    let submit = if action == backup::Action::Restore {
+                        colored_button(action.button(), 0x993d34, 0xb64a40)
+                    } else {
+                        button(action.button(), true)
+                    };
+                    d.child(submit.on_click(cx.listener(
+                        move |this, e: &gpui::ClickEvent, _, cx| {
+                            if e.click_count() == 1 {
+                                this.submit_protected(action, cx);
+                            }
+                        },
+                    )))
                 })
                 .when(
                     self.mode == Mode::Import
@@ -319,6 +341,7 @@ impl Render for BookmarkDialog {
                     .w_full()
                     .max_w(px(530.))
                     .max_h_full()
+                    .when(restoring, |d| d.flex().flex_col())
                     .overflow_y_scroll()
                     .bg(rgb(0x222222))
                     .border_1()
@@ -331,11 +354,13 @@ impl Render for BookmarkDialog {
                         div()
                             .flex()
                             .flex_col()
+                            .when(restoring, |d| d.min_h_0())
                             .gap_3()
                             .p_3()
                             .child(
                                 div()
                                     .flex()
+                                    .flex_none()
                                     .items_center()
                                     .justify_between()
                                     .child(

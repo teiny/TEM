@@ -4,12 +4,75 @@ use super::vault_file::VaultFile;
 use anyhow::{Result, ensure};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    fmt::{self, Write},
+    marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use zeroize::Zeroizing;
+
+mod restore;
+pub(super) use restore::RestoreRecords;
+
+// V1 covers both endpoints. Keep the serialized order and spelling of paths
+// identical for login and migration, even for a path from another platform.
+#[derive(Serialize)]
+pub(crate) enum Scope<'a> {
+    Direct,
+    Jump(&'a str, &'a str, Option<&'a Path>),
+    Via(&'a str, &'a str, Option<&'a Path>),
+}
+
+impl Scope<'_> {
+    pub(crate) fn slot(
+        self,
+        address: &str,
+        username: &str,
+        key: Option<&Path>,
+    ) -> serde_json::Result<String> {
+        let identity = serde_json::to_vec(&(address, username, key, self))?;
+        let mut slot = String::from("tem://ssh/v1/");
+        for byte in Sha256::digest(identity) {
+            write!(&mut slot, "{byte:02x}").unwrap();
+        }
+        Ok(slot)
+    }
+}
+
+// A duplicate entry must not silently replace a credential or a key.
+pub(super) fn unique_map<'de, D, V>(deserializer: D) -> Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Unique<V>(PhantomData<V>);
+
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<V> {
+        type Value = BTreeMap<String, V>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an object with unique keys")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some((key, value)) = map.next_entry()? {
+                if entries.insert(key, value).is_some() {
+                    return Err(serde::de::Error::custom("Duplicate backup entry"));
+                }
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_map(Unique(PhantomData))
+}
 
 pub(crate) struct CredentialsVault {
     file: VaultFile,
@@ -42,6 +105,7 @@ impl CredentialsVault {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        let _profile = path.parent().map(crate::profile::shared).transpose()?;
         let file = VaultFile::create(path.clone(), password, b"{}")?;
         Ok(Self { path, file })
     }

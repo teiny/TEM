@@ -1,9 +1,8 @@
 use super::*;
-use crate::bookmarks::vault::{self, CredentialsVault};
-use sha2::{Digest, Sha256};
+use crate::bookmarks::vault::{self, CredentialsVault, Scope};
+#[cfg(test)]
+use std::path::Path;
 use std::{
-    fmt::Write,
-    path::Path,
     rc::Rc,
     sync::{Arc, Weak},
 };
@@ -68,15 +67,6 @@ impl Controls {
     }
 }
 
-// The key includes both endpoints and distinguishes a jump login from a
-// destination login, even when they share a host and account. None means password.
-#[derive(serde::Serialize)]
-enum Scope<'a> {
-    Direct,
-    Jump(&'a str, &'a str, Option<&'a Path>),
-    Via(&'a str, &'a str, Option<&'a Path>),
-}
-
 impl LoginForm {
     fn slot(&self, address: &str, scope: Scope<'_>) -> Result<String, Error> {
         let username = self.username.trim();
@@ -92,13 +82,9 @@ impl LoginForm {
         } else {
             None
         };
-        let identity = serde_json::to_vec(&(address, username, key, scope))
-            .map_err(|_| tr("无法识别私钥路径。", "Cannot encode the key path."))?;
-        let mut slot = String::from("tem://ssh/v1/");
-        for byte in Sha256::digest(identity) {
-            write!(&mut slot, "{byte:02x}").unwrap();
-        }
-        Ok(slot)
+        scope
+            .slot(address, username, key)
+            .map_err(|_| tr("无法识别私钥路径。", "Cannot encode the key path."))
     }
 
     pub(super) fn check_vault(&mut self, cx: &gpui::App) -> Result<(), Error> {

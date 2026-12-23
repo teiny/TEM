@@ -101,7 +101,8 @@ impl BookmarkDialog {
 
     fn replace(&mut self, utf16: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
         if matches!(self.mode, Mode::Remove(_) | Mode::Import)
-            || self.book.is_none()
+            || (self.book.is_none() && !matches!(self.mode, Mode::Vault(_)))
+            || !self.accepts_password()
             || self.protected.busy
         {
             return None;

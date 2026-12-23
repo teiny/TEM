@@ -38,6 +38,7 @@ impl HostStore {
     }
 
     pub(super) fn load(&self, endpoint: &Endpoint) -> Result<Option<PublicKey>> {
+        let _profile = self.profile_guard(false)?;
         match fs::symlink_metadata(&self.dir) {
             Ok(meta) => ensure!(meta.is_dir(), "Invalid SSH host key directory"),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -61,8 +62,23 @@ impl HostStore {
         Ok(Some(key))
     }
 
+    fn profile_guard(&self, writing: bool) -> Result<Option<fs::File>> {
+        let Some(root) = self
+            .dir
+            .parent()
+            .filter(|_| self.dir.ends_with("host-keys"))
+        else {
+            return Ok(None);
+        };
+        if writing || root.join("profile.lock").try_exists()? {
+            return crate::profile::shared(root).map(Some);
+        }
+        Ok(None)
+    }
+
     pub(super) fn save(&self, endpoint: &Endpoint, key: &PublicKey) -> Result<()> {
         fs::create_dir_all(&self.dir).context("Cannot create SSH host key directory")?;
+        let _profile = self.profile_guard(true)?;
         ensure!(
             fs::symlink_metadata(&self.dir)?.is_dir(),
             "Invalid SSH host key directory"
@@ -125,6 +141,21 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn restore_lock_prevents_recording_or_reading_half_replaced_trust() {
+        let root = tempfile::tempdir().unwrap();
+        let store = HostStore::new(root.path().join("host-keys"));
+        let endpoint = Endpoint::parse("restore.example.org").unwrap();
+        let key = public_key();
+        let guard = crate::profile::exclusive(root.path()).unwrap();
+        assert!(store.save(&endpoint, &key).is_err());
+        assert!(store.load(&endpoint).is_err());
+        assert!(!store.path(&endpoint).exists());
+        drop(guard);
+        store.save(&endpoint, &key).unwrap();
+        assert_eq!(store.load(&endpoint).unwrap(), Some(key));
     }
 
     #[test]

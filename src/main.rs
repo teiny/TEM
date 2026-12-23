@@ -8,6 +8,7 @@ mod host_dialog;
 mod i18n;
 mod input;
 mod ports;
+mod profile;
 mod pty;
 mod remote;
 mod screen;

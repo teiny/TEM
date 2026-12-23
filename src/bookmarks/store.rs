@@ -109,10 +109,10 @@ fn in_group(path: &str, parent: &str) -> bool {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Snapshot {
+pub(super) struct Snapshot {
     version: u8,
-    groups: Vec<String>,
-    items: Vec<Bookmark>,
+    pub(super) groups: Vec<String>,
+    pub(super) items: Vec<Bookmark>,
 }
 
 impl Snapshot {
@@ -152,6 +152,11 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    pub(super) fn from_backup(file: PathBuf, mut data: Snapshot) -> Result<Self> {
+        data.normalize()?;
+        Ok(Self { file, data })
+    }
+
     pub(super) fn directory(&self) -> &Path {
         self.file.parent().unwrap_or(Path::new("."))
     }

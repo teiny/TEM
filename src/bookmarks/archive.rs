@@ -1,6 +1,11 @@
 //! An explicit data inventory, never a recursive copy of the application directory.
+mod restore;
 #[cfg(test)]
 mod tests;
+mod transaction;
+
+pub(super) use restore::Restore;
+pub(super) use transaction::RollbackFailed;
 
 use super::{
     store::Book,
@@ -68,6 +73,12 @@ fn read_text(path: &Path, limit: u64) -> Result<Zeroizing<String>> {
     Ok(text)
 }
 
+fn host_key_name(name: &str) -> bool {
+    name.strip_suffix(".pub").is_some_and(|hash| {
+        hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 fn host_keys(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut keys = BTreeMap::new();
     let Some(meta) = metadata(dir)? else {
@@ -80,10 +91,7 @@ fn host_keys(dir: &Path) -> Result<BTreeMap<String, String>> {
         let Ok(name) = item.file_name().into_string() else {
             continue;
         };
-        let Some(hash) = name.strip_suffix(".pub") else {
-            continue;
-        };
-        if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if !host_key_name(&name) {
             continue;
         }
         let meta = item.metadata()?;
@@ -140,7 +148,7 @@ fn private_key(text: &str) -> bool {
 }
 
 fn selected_keys<'a>(
-    book: &Book,
+    book: &'a Book,
     paths: &'a [PathBuf],
 ) -> Result<BTreeMap<&'a Path, Zeroizing<String>>> {
     let mut keys = BTreeMap::new();
@@ -156,19 +164,32 @@ fn selected_keys<'a>(
         .flatten()
         .collect();
     let mut total = 0;
-    for path in paths {
-        ensure!(
-            referenced.contains(path.as_path()),
-            "Unreferenced private key"
-        );
-        if keys.contains_key(path.as_path()) {
+    // Restore owns these files and replaces them on the next import. A new
+    // backup must remain portable even when no external keys were selected.
+    let dir = book.directory().join("restored-keys");
+    let managed = referenced.iter().copied().filter(|path| {
+        path.parent() == Some(dir.as_path())
+            && path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(transaction::managed_key)
+    });
+    for path in paths.iter().map(PathBuf::as_path).chain(managed) {
+        ensure!(referenced.contains(path), "Unreferenced private key");
+        if path.parent() == Some(dir.as_path()) {
+            ensure!(
+                metadata(&dir)?.is_some_and(|m| m.is_dir() && !link(&m)),
+                "Invalid key directory"
+            );
+        }
+        if keys.contains_key(path) {
             continue;
         }
         let text = read_text(path, KEY_LIMIT)?;
         ensure!(private_key(&text), "Invalid or unsupported private key");
         total += text.len();
         ensure!(total <= ARCHIVE_LIMIT, "Too many private keys");
-        keys.insert(path.as_path(), text);
+        keys.insert(path, text);
     }
     Ok(keys)
 }
@@ -202,6 +223,10 @@ pub(super) fn export(
         metadata(root)?.is_none_or(|m| m.is_dir() && !link(&m)),
         "Invalid data directory"
     );
+    let _profile = root
+        .exists()
+        .then(|| crate::profile::shared(root))
+        .transpose()?;
     let vault_path = root.join("credentials.temvault");
     if let Some(meta) = metadata(&vault_path)? {
         ensure!(

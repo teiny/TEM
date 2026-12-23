@@ -24,7 +24,7 @@ same window. You can keep typing in the shell while files transfer.
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
 | Host bookmarks | Organize hosts in nested groups, search by multiple keywords and connect in a new tab. Set a jump host and SFTP starting folder. |
-| Credentials and migration | Import Electerm hosts and groups, optionally remember logins in a vault, move bookmarks as JSON or export encrypted user data without logs. |
+| Credentials and migration | Import Electerm hosts and groups, remember logins in an optional vault, merge bookmark JSON or move your full profile between devices using an encrypted `.tem` backup. Logs stay on the original device. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
@@ -133,9 +133,31 @@ Choose **Export** and pick one of the following options. Both require a new file
 - **Bookmarks Only · Unencrypted JSON** — Choose **Import** on another device to merge these bookmarks. Check host addresses, usernames and key paths before sharing. This file excludes passwords, passphrases and key contents.
 
 The vault and the full export use Argon2id and AES-256-GCM independently of the
-OS account. The payload limit before encryption is 64 MiB. Full archives are
-export-only in this build. Keep the original data and the backup password.
-Online sync is not available.
+OS account. The payload limit before encryption is 64 MiB. Keep the backup
+password safe. Transfers are offline, with no online sync.
+
+### Restore a .tem backup on another device
+
+> **Restoring overwrites this device's TEM profile.** Back it up first. The
+> restore replaces bookmarks, groups, connection settings, the vault, SSH host
+> trust, TEM-managed private keys and language. It removes local entries missing
+> from the backup, including the existing vault if the backup has none.
+> Use bookmark JSON to merge hosts instead.
+
+1. In **Bookmarks → Import**, choose the `.tem` file and enter the password used
+   to export it. Choose **Decrypt and Preview**. Check the source and counts.
+   TEM will trust the SSH host keys in the backup. Cancel to leave local data untouched.
+2. TEM saves bundled keys in its own `restored-keys` folder and updates both
+   destination and jump host references. For a path-only entry, choose the
+   corresponding local key if its location changed. Incompatible paths require
+   a selection. TEM leaves external key files untouched.
+3. If the backup contains a vault, enter and confirm a new master password
+   of at least 12 characters. Choose **Overwrite and Restore**. Reopen the
+   vault with this new password to use the restored credentials.
+
+The next encrypted export automatically includes TEM-managed keys referenced
+by bookmarks. External keys still require explicit selection. Restore leaves
+local logs, terminal output, transfer records, caches and temporary files alone.
 
 ## Verify an SSH host
 

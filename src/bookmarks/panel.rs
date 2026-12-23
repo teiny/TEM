@@ -340,10 +340,15 @@ impl BookmarkDialog {
             .border_color(rgb(BORDER))
             .child(header);
         let Some(book) = self.book.as_ref() else {
-            return panel.child(div().p_3().text_color(rgb(0xf48771)).child(tr(
-                "无法读取书签。请检查数据文件后刷新。",
-                "Cannot read bookmarks. Check the data file and refresh.",
-            )));
+            return panel.child(
+                div().p_3().flex().flex_col().gap_2().child(
+                    div().text_color(rgb(0xf48771)).child(self.error.unwrap_or_else(|| tr(
+                        "无法读取书签。请检查数据文件后刷新，或从 .tem 备份恢复。",
+                        "Cannot read bookmarks. Check the file and refresh or restore a .tem backup.",
+                    ))),
+                ).child(button(tr("恢复备份…", "Restore Backup…"), false)
+                    .on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+            );
         };
         let count = self.results.len();
         let view = cx.weak_entity();

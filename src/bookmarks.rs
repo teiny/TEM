@@ -10,7 +10,7 @@ mod panel;
 mod store;
 mod tree;
 pub(crate) mod vault;
-mod vault_file;
+pub(crate) mod vault_file;
 
 use crate::{
     Tem,
@@ -86,6 +86,7 @@ impl BookmarkDialog {
     ) -> Entity<Self> {
         let parent = cx.weak_entity();
         cx.new(|cx| {
+            Self::observe_restores(cx);
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             let mut dialog = Self {
@@ -348,6 +349,8 @@ impl BookmarkDialog {
             (Mode::List, "escape") => self.close(window, cx),
             (Mode::Vault(_), _) if self.protected.busy => {}
             (_, "escape") => self.list(cx),
+            (Mode::Vault(backup::Action::Restore), "enter") => {}
+            (Mode::Vault(_), _) if !self.accepts_password() => {}
             (Mode::List, "up" | "down") if !self.results.is_empty() => {
                 self.menu = None;
                 self.selected = if key == "up" {
@@ -381,6 +384,15 @@ impl BookmarkDialog {
     }
 }
 fn button(label: &'static str, primary: bool) -> Stateful<Div> {
+    let (base, hover) = if primary {
+        (ACCENT, 0x026ec1)
+    } else {
+        (0x353535, 0x474747)
+    };
+    colored_button(label, base, hover)
+}
+
+fn colored_button(label: &'static str, base: u32, hover: u32) -> Stateful<Div> {
     div()
         .id(label)
         .flex_none()
@@ -388,8 +400,8 @@ fn button(label: &'static str, primary: bool) -> Stateful<Div> {
         .px_2()
         .py_1()
         .rounded_sm()
-        .bg(rgb(if primary { ACCENT } else { 0x353535 }))
-        .hover(move |s| s.bg(rgb(if primary { 0x026ec1 } else { 0x474747 })))
+        .bg(rgb(base))
+        .hover(move |s| s.bg(rgb(hover)))
         .text_color(rgb(0xffffff))
         .child(label)
 }

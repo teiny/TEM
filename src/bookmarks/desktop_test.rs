@@ -1,7 +1,8 @@
-//! Save a new address in an isolated book, then open a fresh copy to connect.
+//! Save a new address, restore it on a second isolated profile and connect.
 use super::*;
+use backup::Action;
 use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, WindowHandle};
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 pub(crate) fn open_panel(tem: &mut Tem, root: &Path, w: &mut Window, cx: &mut Context<Tem>) {
     let mut book = Book::open(root.join("bookmarks.json")).unwrap();
@@ -20,6 +21,128 @@ pub(crate) fn open_panel(tem: &mut Tem, root: &Path, w: &mut Window, cx: &mut Co
     cx.notify();
 }
 
+async fn restore_backup(
+    handle: WindowHandle<Tem>,
+    cx: &mut AsyncApp,
+    source: &Path,
+    target: &Path,
+    dialog: &Entity<BookmarkDialog>,
+    press: impl Fn(&mut AsyncApp, &'static str),
+) {
+    let executor = cx.background_executor().clone();
+    let frame = || executor.timer(Duration::from_millis(50));
+    let language = tr("zh-CN", "en");
+    fs::write(source.join("language"), language).unwrap();
+    fs::write(target.join("language"), tr("en", "zh-CN")).unwrap();
+    let archive_path = source.join("backup.tem");
+    let export_path = archive_path.clone();
+    let dir = source.to_owned();
+    const PASSWORD: &str = "迁移测试 🔐 backup";
+    executor
+        .spawn(async move {
+            let vault = if language == "zh-CN" {
+                let v = vault::CredentialsVault::create(
+                    dir.join("credentials.temvault"),
+                    "source master",
+                )?;
+                v.set("test", "tester", "isolated fixture")?;
+                Some(v)
+            } else {
+                None
+            };
+            archive::export(&dir, &export_path, PASSWORD, &[], vault.as_ref())
+        })
+        .await
+        .unwrap();
+    let original = fs::read(target.join("bookmarks.json")).unwrap();
+    let active = cx.update(|cx| vault::active(cx).unwrap());
+    let wait = async |cx: &mut AsyncApp, mode: Mode| {
+        for _ in 0..240 {
+            frame().await;
+            if dialog.update(cx, |d, _| {
+                assert_eq!(d.error, None);
+                d.mode == mode && !d.protected.busy
+            }) {
+                frame().await;
+                return;
+            }
+        }
+        panic!("Restore dialog did not finish");
+    };
+    for cancel in [true, false] {
+        AnyWindowHandle::from(handle)
+            .update(cx, |_, w, cx| {
+                dialog.update(cx, |d, cx| {
+                    d.begin_restore(archive_path.clone(), w, cx);
+                    d.replace_text_in_range(None, PASSWORD, w, cx);
+                    let len = PASSWORD.encode_utf16().count();
+                    assert!(d.text_for_range(0..len, &mut None, w, cx) == Some("•".repeat(len)));
+                });
+            })
+            .unwrap();
+        frame().await;
+        if cancel {
+            press(cx, "escape");
+            wait(cx, Mode::List).await;
+        } else {
+            press(cx, "enter");
+            wait(cx, Mode::Vault(Action::Restore)).await;
+            // Repeated Enter must not activate the destructive confirmation.
+            press(cx, "enter");
+            frame().await;
+        }
+        dialog.update(cx, |d, cx| {
+            assert!(!d.protected.busy && d.protected.password.is_empty());
+            assert!(Arc::ptr_eq(&active, &vault::active(cx).unwrap()));
+        });
+        assert_eq!(fs::read(target.join("bookmarks.json")).unwrap(), original);
+    }
+    if language == "zh-CN" {
+        for _ in 0..2 {
+            handle
+                .update(cx, |_, w, cx| {
+                    dialog.update(cx, |d, cx| {
+                        d.replace_text_in_range(None, "目标设备 test master", w, cx);
+                    });
+                })
+                .unwrap();
+            press(cx, "tab");
+            frame().await;
+        }
+        press(cx, "enter");
+        frame().await;
+        assert_eq!(fs::read(target.join("bookmarks.json")).unwrap(), original);
+    }
+    dialog.update(cx, |d, cx| {
+        assert!(d.mode == Mode::Vault(Action::Restore));
+        // Simulate a destination with the other UI language.
+        crate::i18n::set_for_test(language != "en");
+        d.submit_protected(Action::Restore, cx);
+    });
+    wait(cx, Mode::List).await;
+    dialog.update(cx, |d, cx| {
+        assert!(vault::active(cx).is_none());
+        assert_eq!(d.results.len(), 7);
+        assert_eq!(d.book.as_ref().unwrap().groups().len(), 5);
+        // The SSH exercise owns a separate vault, unrelated to either profile.
+        vault::activate(Some(Arc::into_inner(active).unwrap()), cx);
+    });
+    assert_eq!(tr("zh-CN", "en"), language);
+    assert_eq!(
+        target.join("credentials.temvault").exists(),
+        language == "zh-CN"
+    );
+    assert_eq!(
+        fs::read_to_string(target.join("language")).unwrap().trim(),
+        language
+    );
+    assert_eq!(
+        fs::read(target.join("bookmarks.json")).unwrap(),
+        fs::read(source.join("bookmarks.json")).unwrap()
+    );
+    println!("Encrypted backup cancelled, previewed and explicitly restored");
+}
+
 pub(crate) async fn select_saved_host(
     handle: WindowHandle<Tem>,
     cx: &mut AsyncApp,
@@ -27,11 +150,11 @@ pub(crate) async fn select_saved_host(
     address: &str,
     username: &str,
 ) {
-    let path = root.join("bookmarks.json");
-    let open = |cx: &mut AsyncApp| {
+    let source = tempfile::tempdir().unwrap();
+    let open = |cx: &mut AsyncApp, dir: &Path| {
         handle
             .update(cx, |tem, w, cx| {
-                let dialog = BookmarkDialog::open(Book::open(path.clone()), w, cx);
+                let dialog = BookmarkDialog::open(Book::open(dir.join("bookmarks.json")), w, cx);
                 tem.bookmarks = Some(dialog.clone());
                 cx.notify();
                 dialog
@@ -47,7 +170,7 @@ pub(crate) async fn select_saved_host(
     };
     let executor = cx.background_executor().clone();
     let frame = || executor.timer(Duration::from_millis(100));
-    let dialog = open(cx);
+    let dialog = open(cx, source.path());
     frame().await;
     dialog.update(cx, |d, cx| d.edit(None, cx));
     for (i, value) in ["本地 测试", address, username, "研发/测试", "/中文 目录"]
@@ -66,7 +189,8 @@ pub(crate) async fn select_saved_host(
     }
     press(cx, "enter");
     frame().await;
-    assert_eq!(Book::open(path.clone()).unwrap().items().len(), 1);
+    let saved = Book::open(source.path().join("bookmarks.json")).unwrap();
+    assert_eq!(saved.items().len(), 1);
     dialog.update(cx, |d, cx| {
         d.copy(0, cx);
         d.draft.name = "API Gateway".into();
@@ -77,7 +201,7 @@ pub(crate) async fn select_saved_host(
         d.draft.jump = Some(JumpBookmark {
             address: "gateway.example.org".into(),
             username: "ops".into(),
-            key_path: None,
+            key_path: Some(source.path().join("jump-key")),
         });
         d.focus_field(Field::Name);
     });
@@ -96,7 +220,7 @@ pub(crate) async fn select_saved_host(
     AnyWindowHandle::from(handle)
         .update(cx, |_, w, cx| {
             dialog.update(cx, |d, cx| {
-                d.show_protected(backup::Action::Export, w, cx);
+                d.show_protected(Action::Export, w, cx);
                 d.replace_text_in_range(None, "temporary 🔐", w, cx);
                 assert_eq!(
                     d.text_for_range(0..12, &mut None, w, cx),
@@ -115,7 +239,17 @@ pub(crate) async fn select_saved_host(
     press(cx, "escape");
     frame().await;
     drop(dialog);
-    let dialog = open(cx);
+    Book::open(root.join("bookmarks.json"))
+        .unwrap()
+        .add_group("Only on the target")
+        .unwrap();
+    let dialog = open(cx, root);
+    frame().await;
+    restore_backup(handle, cx, source.path(), root, &dialog, press).await;
+    press(cx, "escape");
+    frame().await;
+    drop(dialog);
+    let dialog = open(cx, root);
     frame().await;
     handle
         .update(cx, |_, w, cx| {

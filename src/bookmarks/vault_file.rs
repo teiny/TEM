@@ -123,7 +123,7 @@ impl VaultFile {
     }
 }
 
-pub(super) fn open_regular(path: &Path, lock: bool) -> Result<File> {
+pub(crate) fn open_regular(path: &Path, lock: bool) -> Result<File> {
     match fs::symlink_metadata(path) {
         Ok(meta) => ensure!(meta.is_file(), "Invalid vault file"),
         Err(e) if lock && e.kind() == ErrorKind::NotFound => {}

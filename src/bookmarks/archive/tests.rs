@@ -3,6 +3,8 @@ use super::*;
 use russh::keys::{Algorithm, ssh_key::LineEnding};
 use serde_json::Value;
 
+mod restore;
+
 fn key() -> PrivateKey {
     PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
 }

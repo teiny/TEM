@@ -20,8 +20,14 @@ fn read(dir: &Path) -> bool {
     fs::read_to_string(dir.join("language")).is_ok_and(|s| s.trim() == "en")
 }
 
+pub(crate) fn restored(english: bool) {
+    ENGLISH.set(english);
+    UNSAVED.set(false);
+}
+
 fn save(dir: &Path, english: bool) -> io::Result<()> {
     fs::create_dir_all(dir)?;
+    let _profile = crate::profile::shared(dir).map_err(io::Error::other)?;
     let file = tempfile::NamedTempFile::new_in(dir)?;
     fs::write(file.path(), if english { "en" } else { "zh-CN" })?;
     file.persist(dir.join("language"))?;
