@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-24.04]
+        os: [windows-latest, macos-26-intel, ubuntu-24.04]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
 
@@ -34,6 +34,12 @@ jobs:
 
       - name: Test terminal and isolated SSH channels
         run: cargo test --locked
+
+      - name: Check Apple Silicon targets
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check --locked --all-targets --target aarch64-apple-darwin
 
       - name: Test full-screen Vim over SSH
         if: runner.os == 'Linux'
