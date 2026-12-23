@@ -232,28 +232,22 @@ impl Tem {
                                 .mr_2()
                                 .rounded_sm()
                                 .when(!self.dialog_open(), |d| {
+                                    let hint = if self.bookmarks.is_some() {
+                                        tr("收起书签  Ctrl+Shift+B", "Hide Bookmarks  Ctrl+Shift+B")
+                                    } else {
+                                        tr("切换侧栏  Ctrl+Shift+E", "Toggle Sidebar  Ctrl+Shift+E")
+                                    };
                                     d.cursor_pointer()
                                         .hover(|s| s.bg(rgb(0x353535)))
-                                        .tooltip(|_, cx| {
-                                            cx.new(|_| {
-                                                Hint(
-                                                    tr(
-                                                        "切换侧栏  Ctrl+Shift+E",
-                                                        "Toggle Sidebar  Ctrl+Shift+E",
-                                                    )
-                                                    .into(),
-                                                )
-                                            })
-                                            .into()
-                                        })
+                                        .tooltip(move |_, cx| cx.new(|_| Hint(hint.into())).into())
                                         .on_click(
-                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
+                                            cx.listener(|tem, _, w, cx| tem.toggle_sidebar(w, cx)),
                                         )
                                 })
                                 .child(icon(
                                     Icon::Sidebar,
                                     19.,
-                                    if self.files_open { 0xffffff } else { MUTED },
+                                    if self.sidebar_open() { 0xffffff } else { MUTED },
                                 )),
                         )
                     })
@@ -291,6 +285,7 @@ impl Tem {
             .items_center()
             .pr_3()
             .gap_3()
+            .when(!layout.rail, |bar| bar.pr_1().gap_1())
             .bg(rgb(CHROME))
             .border_t_1()
             .border_color(rgb(BORDER))
@@ -328,17 +323,36 @@ impl Tem {
                     .child("SSH"),
             )
             .when(!layout.rail, |d| {
-                d.child(
+                let shortcut = |id: &'static str, kind, active, hint: &'static str| {
                     div()
-                        .id("narrow-files")
-                        .cursor_pointer()
+                        .id(id)
+                        .size(px(STATUS_HEIGHT))
                         .flex_none()
-                        .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)))
-                        .child(if self.files_open {
-                            tr("收起", "Hide")
-                        } else {
-                            tr("文件", "Files")
-                        }),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(rgb(0x383838)))
+                        .tooltip(move |_, cx| cx.new(|_| Hint(hint.into())).into())
+                        .child(icon(kind, 16., if active { 0x75beff } else { FOREGROUND }))
+                };
+                d.child(
+                    shortcut(
+                        "narrow-files",
+                        Icon::Files,
+                        self.files_open,
+                        tr("资源管理器  Ctrl+Shift+E", "Explorer  Ctrl+Shift+E"),
+                    )
+                    .on_click(cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx))),
+                )
+                .child(
+                    shortcut(
+                        "narrow-bookmarks",
+                        Icon::Bookmark,
+                        self.bookmarks.is_some(),
+                        tr("主机书签  Ctrl+Shift+B", "Host Bookmarks  Ctrl+Shift+B"),
+                    )
+                    .on_click(cx.listener(|tem, _, w, cx| tem.open_bookmarks(w, cx))),
                 )
             })
             .child(

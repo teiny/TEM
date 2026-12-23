@@ -1,0 +1,136 @@
+//! The app holds the derived key only while unlocked. Reload, authenticate
+//! and compare the current file for every edit, including credential removal.
+use super::vault_file::VaultFile;
+use anyhow::{Result, ensure};
+use gpui::{App, Global};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use zeroize::Zeroizing;
+
+pub(crate) struct CredentialsVault {
+    file: VaultFile,
+    path: PathBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Credential {
+    username: String,
+    secret: Zeroizing<String>,
+}
+
+type Records = BTreeMap<String, Credential>;
+
+struct Unlocked(Option<Arc<CredentialsVault>>);
+impl Global for Unlocked {}
+
+pub(crate) fn active(cx: &App) -> Option<Arc<CredentialsVault>> {
+    cx.try_global::<Unlocked>()
+        .and_then(|state| state.0.clone())
+}
+
+pub(crate) fn activate(store: Option<CredentialsVault>, cx: &mut App) {
+    cx.set_global(Unlocked(store.map(Arc::new)));
+}
+
+impl CredentialsVault {
+    pub(crate) fn create(path: PathBuf, password: &str) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = VaultFile::create(path.clone(), password, b"{}")?;
+        Ok(Self { path, file })
+    }
+
+    pub(super) fn open(path: PathBuf, password: &str) -> Result<Self> {
+        let (file, bytes) = VaultFile::open(path.clone(), password)?;
+        serde_json::from_slice::<Records>(&bytes)?;
+        Ok(Self { file, path })
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn snapshot(&self) -> Result<Zeroizing<Vec<u8>>> {
+        let body = self.file.read()?;
+        serde_json::from_slice::<Records>(&body)?;
+        Ok(body)
+    }
+
+    pub(crate) fn get(&self, slot: &str) -> Result<Option<(String, Vec<u8>)>> {
+        let bytes = self.file.read()?;
+        let mut records: Records = serde_json::from_slice(&bytes)?;
+        Ok(records
+            .remove(slot)
+            .map(|c| (c.username, c.secret.as_bytes().to_vec())))
+    }
+
+    fn edit(&self, update: impl FnOnce(&mut Records) -> Result<()>) -> Result<()> {
+        let original = self.file.read()?;
+        let mut records: Records = serde_json::from_slice(&original)?;
+        update(&mut records)?;
+        let mut bytes = Zeroizing::new(Vec::new());
+        serde_json::to_writer(&mut *bytes, &records)?;
+        self.file.replace(&original, &bytes)
+    }
+
+    pub(crate) fn set(&self, slot: &str, username: &str, password: &str) -> Result<()> {
+        ensure!(
+            !slot.is_empty() && !username.is_empty() && !password.is_empty(),
+            "Empty credential"
+        );
+        self.edit(|records| {
+            records.insert(
+                slot.to_owned(),
+                Credential {
+                    username: username.to_owned(),
+                    secret: Zeroizing::new(password.to_owned()),
+                },
+            );
+            Ok(())
+        })
+    }
+
+    pub(crate) fn forget(&self, slot: &str) -> Result<()> {
+        self.edit(|records| {
+            ensure!(records.remove(slot).is_some(), "No saved credential");
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_credentials_are_portable_and_scoped_and_can_be_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.temvault");
+        let copy = dir.path().join("copy.temvault");
+        let passphrase = "隔离测试 master phrase";
+        let first = CredentialsVault::create(path.clone(), passphrase).unwrap();
+        first
+            .set("direct", "user", "sensitive-test-password")
+            .unwrap();
+        first.set("jump", "other", "密钥口令").unwrap();
+        std::fs::copy(path, &copy).unwrap();
+        let second = CredentialsVault::open(copy, passphrase).unwrap();
+        assert_eq!(
+            second.get("direct").unwrap().unwrap().1,
+            b"sensitive-test-password"
+        );
+        assert!(second.get("other").unwrap().is_none());
+        second.forget("direct").unwrap();
+        assert!(second.get("direct").unwrap().is_none());
+        assert!(first.get("direct").unwrap().is_some());
+        assert_eq!(
+            second.get("jump").unwrap().unwrap().1,
+            "密钥口令".as_bytes()
+        );
+    }
+}

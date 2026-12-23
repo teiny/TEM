@@ -52,6 +52,8 @@ pub(crate) struct HostDialog {
     store: Option<HostStore>,
     login: LoginForm,
     route: Route,
+    bookmarked: bool,
+    directory: String,
     reconnect: bool,
     task: Option<Task<()>>,
 }
@@ -69,9 +71,21 @@ impl Tem {
         self.open_host_dialog(window, cx);
         if let Some(dialog) = &self.host_dialog {
             dialog.update(cx, |dialog, cx| {
-                dialog.address = bookmark.address;
+                dialog.bookmarked = true;
+                dialog.directory = bookmark.directory;
+                let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
+                if let Some(jump) = bookmark.jump {
+                    dialog.address = jump.address;
+                    dialog.login = LoginForm::prefilled(jump.username, jump.key_path);
+                    dialog.route = Route::Jump {
+                        destination: bookmark.address,
+                        form: destination,
+                    };
+                } else {
+                    dialog.address = bookmark.address;
+                    dialog.login = destination;
+                }
                 dialog.selection = dialog.address.len()..dialog.address.len();
-                dialog.login = LoginForm::prefilled(bookmark.username, bookmark.key_path);
                 cx.notify();
             });
         }
@@ -116,6 +130,8 @@ impl Tem {
                 store: target.map(|t| t.store.clone()).or_else(HostStore::local),
                 login,
                 route,
+                bookmarked: target.is_some_and(|t| t.bookmarked),
+                directory: target.map(|t| t.directory.clone()).unwrap_or_default(),
                 reconnect: target.is_some(),
                 task: None,
             }
@@ -244,6 +260,8 @@ impl HostDialog {
             let caret = range.start + text.len();
             // An edited address is a new target. Never carry the bookmark's key to it.
             self.login = LoginForm::default();
+            self.bookmarked = false;
+            self.directory.clear();
             self.address.replace_range(range, text);
             self.selection = caret..caret;
             self.invalid = false;

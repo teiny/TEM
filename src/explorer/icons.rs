@@ -2,6 +2,9 @@ use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
+    Add,
+    AddFolder,
+    More,
     Bookmark,
     Files,
     Terminal,
@@ -41,6 +44,24 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                 }
             };
             match kind {
+                Icon::Add => {
+                    line(4, 12, &[(20, 12)]);
+                    line(12, 4, &[(12, 20)]);
+                }
+                Icon::AddFolder => {
+                    line(
+                        11,
+                        20,
+                        &[(2, 20), (2, 4), (9, 4), (12, 7), (22, 7), (22, 12)],
+                    );
+                    line(13, 17, &[(23, 17)]);
+                    line(18, 12, &[(18, 22)]);
+                }
+                Icon::More => {
+                    for x in [4, 11, 18] {
+                        line(x, 12, &[(x + 2, 12)]);
+                    }
+                }
                 Icon::Bookmark => line(5, 3, &[(19, 3), (19, 21), (12, 16), (5, 21), (5, 3)]),
                 Icon::Files => {
                     line(6, 17, &[(3, 17), (3, 2), (15, 2), (15, 5)]);

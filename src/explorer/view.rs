@@ -25,11 +25,15 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    pub(crate) fn can_dock(width: Pixels) -> bool {
+        width >= px(700.)
+    }
+
     pub fn new(mut size: Size<Pixels>, open: bool, title_height: Pixels) -> Self {
         size.height -= title_height;
         let rail = size.width >= px(460.);
         let tab = rail && size.height >= px(300.);
-        let overlay = open && size.width < px(700.);
+        let overlay = open && !Self::can_dock(size.width);
         let mut width = size.width;
         if rail {
             width -= px(RAIL);
@@ -467,7 +471,7 @@ impl Tem {
             .as_ref()
             .map_or(px(0.), |r| r.transfers.height(size.height));
         size.height -= queue_height;
-        let mut layout = Layout::new(size, self.files_open, frame::height(window));
+        let mut layout = Layout::new(size, self.sidebar_open(), frame::height(window));
         layout.queue_height = queue_height;
         layout
     }
@@ -495,27 +499,25 @@ impl Tem {
                     "terminal",
                     Icon::Terminal,
                     tr("返回终端", "Focus Terminal"),
-                    !self.files_open,
+                    !self.sidebar_open(),
                 )
                 .on_click(cx.listener(|tem, _, w, cx| {
-                    if tem.files_open {
-                        tem.toggle_files(w, cx);
+                    if tem.sidebar_open() {
+                        tem.toggle_sidebar(w, cx);
                     } else {
                         w.focus(&tem.focus, cx);
                     }
                 })),
             )
-            .when(self.remote.is_none(), |d| {
-                d.child(
-                    activity(
-                        "bookmarks",
-                        Icon::Bookmark,
-                        tr("主机书签  Ctrl+Shift+B", "Host Bookmarks  Ctrl+Shift+B"),
-                        self.bookmarks.is_some(),
-                    )
-                    .on_click(cx.listener(|tem, _, window, cx| tem.open_bookmarks(window, cx))),
+            .child(
+                activity(
+                    "bookmarks",
+                    Icon::Bookmark,
+                    tr("主机书签  Ctrl+Shift+B", "Host Bookmarks  Ctrl+Shift+B"),
+                    self.bookmarks.is_some(),
                 )
-            })
+                .on_click(cx.listener(|tem, _, window, cx| tem.open_bookmarks(window, cx))),
+            )
     }
 
     pub(crate) fn terminal_tab(&self) -> Div {
@@ -554,7 +556,29 @@ impl Tem {
             )
     }
 
-    pub(crate) fn file_panel(&self, layout: &Layout, cx: &Context<Self>) -> Div {
+    pub(crate) fn sidebar(&self, layout: &Layout, cx: &Context<Self>) -> Div {
+        let panel = div()
+            .w(px(PANEL))
+            .max_w_full()
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(layout.overlay, |d| {
+                d.absolute()
+                    .top_0()
+                    .left(px(if layout.rail { RAIL } else { 0. }))
+                    .occlude()
+                    .shadow_lg()
+            })
+            .bg(rgb(CHROME));
+        if !self.files_open {
+            // During editing the same entity renders the full-window dialog.
+            // Keep its column reserved so no terminal has to reflow.
+            return panel
+                .overflow_hidden()
+                .when(!self.bookmark_modal, |d| d.children(self.bookmarks.clone()));
+        }
         let remote = match self.remote.as_ref() {
             Some(remote) if remote.active() => section(
                 Side::Remote,
@@ -601,21 +625,7 @@ impl Tem {
                 })
                 .into_any_element(),
         };
-        div()
-            .w(px(PANEL))
-            .max_w_full()
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .when(layout.overlay, |d| {
-                d.absolute()
-                    .top_0()
-                    .left(px(if layout.rail { RAIL } else { 0. }))
-                    .occlude()
-                    .shadow_lg()
-            })
-            .bg(rgb(CHROME))
+        panel
             .text_size(px(13.))
             .text_color(rgb(FOREGROUND))
             .border_r_1()

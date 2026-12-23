@@ -23,7 +23,8 @@ same window. You can keep typing in the shell while files transfer.
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
-| Host bookmarks | Save, edit and delete connections. Search by name, host or username and reopen a saved connection after restarting TEM. |
+| Host bookmarks | Organize hosts in nested groups, search by multiple keywords and connect in a new tab. Set a jump host and SFTP starting folder. |
+| Credentials and migration | Import Electerm hosts and groups, optionally remember logins in a vault, move bookmarks as JSON or export encrypted user data without logs. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
@@ -38,7 +39,7 @@ The preview targets Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11.
 Run `TEM-0.1.0-x64.msi` to install for the current user, then open **TEM** from Start.
 The installer is unsigned. Check the package source and SHA-256 before running it.
 The installed app does not need Rust. Uninstall from **Settings → Apps → Installed apps**.
-Your bookmarks, trusted host keys and language preference remain in `%LOCALAPPDATA%\TEM`.
+Your bookmarks, credential vault, trusted host keys and language preference remain in `%LOCALAPPDATA%\TEM`.
 
 To build the MSI from source, install the Windows build tools below and run these commands
 in PowerShell at the repository root. The installer and third-party notices go to `target/installer`.
@@ -83,20 +84,58 @@ local shell exits, the last screen stays visible until you close its pane.
 3. Choose **Continue to Login**, enter your username, then use a password or select a private key. Choose **Log In**. Check the account and host in the status bar.
 4. Press `Ctrl+Shift+E`. Choose a writable destination in the remote section of the Explorer. Select a small test file in the local section and choose **Upload**. When it finishes, download it into a different local folder and compare the contents.
 
-## Save a host
+## Manage host bookmarks
 
-In the local terminal, choose the bookmark icon on the activity bar or press
-`Ctrl+Shift+B`. Choose **New**, enter a name, host and username, then
-choose **Save**. Use **Choose Key** for key login.
-Otherwise TEM prompts for a password when connecting.
+In a local terminal or SSH session, press `Ctrl+Shift+B` or click the bookmark
+icon to open the host tree. In a wide window, keep the sidebar open as you work
+in the terminal. Use the files and bookmark icons to switch panels.
 
-Search the list, use ↑ or ↓ to pick a host and press Enter. Confirm the
-address with Enter to start host verification. Editing the address clears the
-prefilled login details. Use **Edit** or **Delete** on a row
-to update or remove it. Deleting a bookmark does not remove the trusted host key.
+- **Create** — Click **+** to add a bookmark. Enter a name, host and username, choose password or private key login and click **Save**. Use the folder icon with a **+** to create a group. Enter `Beijing/Production` to create two levels at once.
+- **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. Click a host or select it with ↑ and ↓ and press Enter. The connection opens in a new tab while your existing SSH session and transfers keep running.
+- **Organize** — Click **…** on a row or right-click it to duplicate a bookmark, edit, move or delete an item. Press `F2` to edit the selection. Drag a bookmark or group onto another group to move it, or onto **ALL HOSTS** to return it to the top level. Only empty groups can be deleted.
 
-TEM stores only the name, address, username and optional private key path
-in `TEM/bookmarks.json` under the local application data directory.
+Choose **Via Jump Host** in a bookmark to specify the address, username and login
+method for one SSH jump host. Set **SFTP folder** to an absolute remote path
+such as `/srv/app` to start there in the Explorer without running shell commands.
+After opening a bookmark, check the address and press Enter to verify the host.
+Editing the address in the connection dialog clears the prefilled login details
+and starting folder.
+
+TEM stores bookmarks in `TEM/bookmarks.json` under the local application data
+directory. Deleting a bookmark leaves the trusted host key in place.
+
+### Remember login credentials
+
+Saving is off by default. Choose **Vault** in the sidebar to create or unlock
+`TEM/credentials.temvault` with a master password of at least 12 characters.
+When connecting from a bookmark, choose **Save to Vault** to store a password
+or key passphrase after successful authentication. Next time, choose **Fill from Vault**,
+check the account and click **Log In**.
+
+Jump hosts and destinations have separate entries. A match requires the same host,
+account, authentication method, key path and route. Identical profiles can share a credential.
+To remove one, choose **Forget** on the corresponding login screen before editing or
+deleting the bookmark. Choose **Lock Vault** or quit TEM to lock it.
+Keep your master password safe. TEM cannot recover it.
+
+### Import and export
+
+Choose **Import** at the bottom of the sidebar. Select a TEM bookmarks JSON or Electerm
+JSON file, preview the merge and click **Confirm Import**. TEM imports SSH
+bookmarks, nested groups and supported single-hop routes from Electerm.
+It skips connections with proxies,
+multiple hops, missing usernames or unsupported protocols. It ignores passwords,
+private keys and commands in Electerm files.
+
+Choose **Export** and pick one of the following options. Both require a new filename.
+
+- **Full encrypted export** — Unlock an existing vault first. Set a separate backup password and choose **Export Encrypted…** to save a `.tem` file. It contains bookmarks, groups, connection settings, saved credentials, trusted host keys and language. Logs, terminal output, transfer records, caches and temporary files are excluded. Only external key paths are included by default. Choose **Include Keys…** to add specific private key files referenced by bookmarks, up to 1 MiB each.
+- **Bookmarks Only · Unencrypted JSON** — Choose **Import** on another device to merge these bookmarks. Check host addresses, usernames and key paths before sharing. This file excludes passwords, passphrases and key contents.
+
+The vault and the full export use Argon2id and AES-256-GCM independently of the
+OS account. The payload limit before encryption is 64 MiB. Full archives are
+export-only in this build. Keep the original data and the backup password.
+Online sync is not available.
 
 ## Verify an SSH host
 
@@ -129,7 +168,6 @@ Choose **Log In** or press Enter in the password or passphrase field.
 TEM checks the saved host key again before sending each authentication request.
 If authentication fails, check the username and method, re-enter the password
 or passphrase and try again.
-TEM does not save passwords, passphrases or copies of private keys.
 
 ## Connect through a jump host
 
@@ -140,7 +178,7 @@ TEM does not save passwords, passphrases or copies of private keys.
 The jump host resolves the destination name and must allow SSH `direct-tcpip` channels.
 TEM never falls back to a direct connection. Each host can use a different password or private key.
 Reconnecting starts with the jump host and checks both host keys again.
-Bookmarks do not save the route. Select **Via Jump Host** each time you open one through a gateway.
+If you use the same route often, save the jump host settings in the destination bookmark.
 
 ## Forward a local TCP port
 
@@ -187,15 +225,16 @@ per tab. Drag a divider to resize the panes.
 
 ## Browse local and remote files
 
-Toggle the Explorer with the sidebar button in the title bar, the files
-icon on the left, or `Ctrl+Shift+E`. In a narrow window, choose **Files** in
-the status bar. Press `Esc` to dismiss the overlay before typing into the
-terminal.
+Click the files icon on the left or press `Ctrl+Shift+E` to toggle the Explorer.
+In narrow windows the Explorer and bookmarks open as overlays. When the activity
+bar is hidden, use the corresponding icons in the status bar. Press `Esc` to
+dismiss the overlay before typing into the terminal.
 
 The upper section starts in your home directory. Use the open-folder button
-to choose another local folder or drive. The lower section shows the SFTP
-working directory after SSH login. Click a directory to enter it, the up
-arrow to visit its parent, or the circular arrow to refresh. Click either
+to choose another local folder or drive. After SSH login, the lower section opens
+at the bookmark's starting folder or the default SFTP working directory.
+Click a directory to enter it, the up arrow to visit its parent, or the circular
+arrow to refresh. Click either
 section heading to collapse it.
 
 The panel uses a separate SFTP channel on the current SSH connection.

@@ -11,6 +11,18 @@ pub(super) enum Field {
     Name,
     Address,
     User,
+    Group,
+    Directory,
+    JumpHost,
+    JumpUser,
+    Master,
+    Confirm,
+}
+
+impl Field {
+    fn hidden(self) -> bool {
+        matches!(self, Self::Master | Self::Confirm)
+    }
 }
 
 // Byte offsets internally, UTF-16 only at the platform input boundary.
@@ -19,6 +31,12 @@ pub(super) struct Cursor {
     field: Field,
     selection: Range<usize>,
     pub(super) marked: Option<Range<usize>>,
+}
+
+impl Cursor {
+    pub(super) fn field(&self) -> Field {
+        self.field
+    }
 }
 
 fn bytes(text: &str, range: Range<usize>) -> Option<Range<usize>> {
@@ -41,6 +59,12 @@ impl BookmarkDialog {
             Field::Name => &self.draft.name,
             Field::Address => &self.draft.address,
             Field::User => &self.draft.username,
+            Field::Group => &self.draft.group,
+            Field::Directory => &self.draft.directory,
+            Field::JumpHost => self.draft.jump.as_ref().map_or("", |j| &j.address),
+            Field::JumpUser => self.draft.jump.as_ref().map_or("", |j| &j.username),
+            Field::Master => &self.protected.password,
+            Field::Confirm => &self.protected.confirm,
         }
     }
 
@@ -54,15 +78,32 @@ impl BookmarkDialog {
     }
 
     pub(super) fn cycle(&mut self, reverse: bool) {
-        self.focus_field(match (self.cursor.field, reverse) {
-            (Field::Name, false) | (Field::User, true) => Field::Address,
-            (Field::Address, false) | (Field::Name, true) => Field::User,
-            _ => Field::Name,
-        });
+        let fields = [
+            Field::Name,
+            Field::Address,
+            Field::User,
+            Field::Group,
+            Field::Directory,
+            Field::JumpHost,
+            Field::JumpUser,
+        ];
+        let n = if self.draft.jump.is_some() {
+            fields.len()
+        } else {
+            fields.len() - 2
+        };
+        let i = fields
+            .iter()
+            .position(|f| *f == self.cursor.field)
+            .unwrap_or(0);
+        self.focus_field(fields[(i + if reverse { n - 1 } else { 1 }) % n]);
     }
 
     fn replace(&mut self, utf16: Option<Range<usize>>, text: &str) -> Option<Range<usize>> {
-        if matches!(self.mode, Mode::Remove(_)) || self.book.is_none() {
+        if matches!(self.mode, Mode::Remove(_) | Mode::Import)
+            || self.book.is_none()
+            || self.protected.busy
+        {
             return None;
         }
         let value = match self.cursor.field {
@@ -70,6 +111,12 @@ impl BookmarkDialog {
             Field::Name => &mut self.draft.name,
             Field::Address => &mut self.draft.address,
             Field::User => &mut self.draft.username,
+            Field::Group => &mut self.draft.group,
+            Field::Directory => &mut self.draft.directory,
+            Field::JumpHost => &mut self.draft.jump.as_mut()?.address,
+            Field::JumpUser => &mut self.draft.jump.as_mut()?.username,
+            Field::Master => &mut *self.protected.password,
+            Field::Confirm => &mut *self.protected.confirm,
         };
         let range = match utf16 {
             Some(range) => bytes(value, range)?,
@@ -88,7 +135,17 @@ impl BookmarkDialog {
             return None;
         }
         let inserted = range.start..range.start + text.len();
-        value.replace_range(range, text);
+        if self.cursor.field.hidden() {
+            use zeroize::Zeroize;
+            let mut fresh = String::with_capacity(value.len() - range.len() + text.len());
+            fresh.push_str(&value[..range.start]);
+            fresh.push_str(text);
+            fresh.push_str(&value[range.end..]);
+            value.zeroize();
+            *value = fresh;
+        } else {
+            value.replace_range(range, text);
+        }
         self.cursor.selection = inserted.end..inserted.end;
         self.cursor.marked = None;
         self.error = None;
@@ -113,7 +170,14 @@ impl BookmarkDialog {
             "a" if shortcut => self.cursor.selection = 0..value.len(),
             "v" if shortcut => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.replace(None, text.trim());
+                    self.replace(
+                        None,
+                        if self.cursor.field.hidden() {
+                            &text
+                        } else {
+                            text.trim()
+                        },
+                    );
                 }
             }
             "backspace" | "delete" => {
@@ -153,6 +217,13 @@ impl BookmarkDialog {
         let focus = self.focus.clone();
         let view = cx.entity();
         let range = self.cursor.selection.clone();
+        let display = |part: &str| {
+            if field.hidden() {
+                "•".repeat(part.chars().count())
+            } else {
+                part.to_owned()
+            }
+        };
         div()
             .id(hint)
             .relative()
@@ -169,6 +240,7 @@ impl BookmarkDialog {
             .border_1()
             .border_color(rgb(if active { ACCENT } else { 0x454545 }))
             .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus, cx);
                 this.focus_field(field);
                 window.notify_text_input_changed(&this.focus);
                 cx.notify();
@@ -189,7 +261,7 @@ impl BookmarkDialog {
                         .min_w_0()
                         .truncate()
                         .text_ellipsis_start()
-                        .child(value[..range.start].to_owned()),
+                        .child(display(&value[..range.start])),
                 )
                 .when(range.is_empty(), |d| {
                     d.child(div().flex_none().w(px(1.)).h(px(16.)).bg(rgb(0xffffff)))
@@ -198,18 +270,18 @@ impl BookmarkDialog {
                     d.child(
                         div()
                             .bg(rgb(0x264f78))
-                            .child(value[range.clone()].to_owned()),
+                            .child(display(&value[range.clone()])),
                     )
                 })
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(value[range.end..].to_owned()),
+                        .child(display(&value[range.end..])),
                 )
             })
             .when(!active && !value.is_empty(), |d| {
-                d.child(div().truncate().child(value.to_owned()))
+                d.child(div().truncate().child(display(value)))
             })
             .when(value.is_empty(), |d| {
                 d.child(div().truncate().text_color(rgb(MUTED)).child(hint))
@@ -233,7 +305,11 @@ impl EntityInputHandler for BookmarkDialog {
         let text = self.value(self.cursor.field);
         let slice = text.get(bytes(text, range.clone())?)?;
         *actual = Some(range);
-        Some(slice.to_string())
+        if self.cursor.field.hidden() {
+            Some("•".repeat(slice.encode_utf16().count()))
+        } else {
+            Some(slice.to_string())
+        }
     }
 
     fn selected_text_range(

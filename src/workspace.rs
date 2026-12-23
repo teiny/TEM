@@ -6,7 +6,8 @@ mod split;
 
 use crate::{
     SHELL, Tem,
-    explorer::{Hint, Icon, icon},
+    bookmarks::Bookmark,
+    explorer::{Hint, Icon, Layout, icon},
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
     i18n::tr,
     screen::BACKGROUND,
@@ -82,6 +83,26 @@ impl Workspace {
             pane.workspace = Some(parent);
             pane
         })
+    }
+
+    pub(crate) fn open_bookmark(
+        &mut self,
+        bookmark: Bookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = self.tabs.len();
+        self.act(Action::New, window, cx);
+        // A modal or IME composition may have prevented creating a tab.
+        let Some(tab) = self.tabs.get(next) else {
+            return;
+        };
+        tab.current().update(cx, |pane, cx| {
+            if Layout::can_dock(window.viewport_size().width) {
+                pane.open_bookmarks(window, cx);
+            }
+            pane.connect_bookmark(bookmark, window, cx);
+        });
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {

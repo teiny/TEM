@@ -20,6 +20,8 @@ pub(crate) async fn connect(number: u8, pause: Option<sftp::Pause>) -> Host {
                 .shell(Terminal::Echo(number), Service::with_pauses(None, pause))
                 .await;
             let target = LoginTarget {
+                bookmarked: false,
+                directory: String::new(),
                 address: server.endpoint.to_string(),
                 username: USER.into(),
                 store: server.store.clone(),

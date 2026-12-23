@@ -259,19 +259,9 @@ impl Tem {
             && stroke.key.eq_ignore_ascii_case("f")
         {
             if !event.is_held {
-                if self.layout(window).overlay {
-                    self.toggle_files(window, cx);
-                }
                 self.open_find(window, cx);
             }
             cx.stop_propagation();
-            return;
-        }
-        if self
-            .find
-            .as_ref()
-            .is_some_and(|bar| bar.read(cx).focus.is_focused(window))
-        {
             return;
         }
         if stroke.modifiers.control
@@ -297,11 +287,21 @@ impl Tem {
             && !stroke.modifiers.alt
             && !stroke.modifiers.platform
             && stroke.key.eq_ignore_ascii_case("e");
-        // Never send commands behind an overlay. Escape still goes to Vim when docked.
-        let overlay = self.layout(window).overlay;
-        if files_key || overlay {
-            if (files_key || stroke.key == "escape") && !event.is_held {
+        if files_key {
+            if !event.is_held {
                 self.toggle_files(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        // A docked sidebar or Find can have its own text input. Never forward
+        // their unhandled shortcuts, edits or navigation keys to the shell.
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.layout(window).overlay {
+            if stroke.key == "escape" && !event.is_held {
+                self.toggle_sidebar(window, cx);
             }
             cx.stop_propagation();
             return;

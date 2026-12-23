@@ -136,6 +136,14 @@ pub(crate) async fn exercise(
     // Open using the custom title bar. Keyboard toggling is exercised below.
     click(cx, 800., title / 2., Modifiers::none());
     wait(cx, "").await;
+    handle
+        .update(cx, |tem, _, cx| {
+            let files = &tem.remote.as_ref().unwrap().files;
+            assert_eq!(files.path, Some(Location::Remote("/中文 目录".into())));
+            tem.browse(Location::Remote("/".into()), cx);
+        })
+        .unwrap();
+    wait(cx, "").await;
     // Hit the first local directory through the rendered list.
     frame().await;
     click(cx, 105., title + 101., Modifiers::none());
@@ -531,8 +539,12 @@ pub(crate) async fn check_remote(handle: WindowHandle<Tem>, cx: &mut AsyncApp, e
                 let files = &remote.files;
                 files.pending.is_none()
                     && files.path == Some(Location::Remote(expected.into()))
-                    && if expected == "/" {
-                        files.entries.len() == 4 && files.error.is_none()
+                    && if expected == "/中文 目录" {
+                        files
+                            .entries
+                            .iter()
+                            .any(|entry| entry.name == "测试 文件.txt")
+                            && files.error.is_none()
                     } else {
                         files.error == Some(remote_message(FileError::PermissionDenied))
                     }

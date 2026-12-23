@@ -51,6 +51,66 @@ fn enter(handle: Handle, cx: &mut AsyncApp, text: &str) {
         .unwrap();
 }
 
+async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp) {
+    let dir = tempfile::tempdir().unwrap();
+    let width = handle
+        .update(cx, |ws, window, cx| {
+            ws.tabs[0].current().update(cx, |tem, cx| {
+                assert!(tem.interactive() && tem.remote.is_some());
+                crate::bookmarks::desktop_test::open_panel(tem, dir.path(), window, cx);
+                assert!(!tem.focus.is_focused(window));
+                tem.bounds.size.width
+            })
+        })
+        .unwrap();
+    wait(
+        handle,
+        cx,
+        |tem| tem.bookmarks.is_some() && tem.bounds.size.width < width,
+        "docked bookmark search",
+    )
+    .await;
+    for key in ["q", "a", "enter"] {
+        press(handle, cx, key).await;
+    }
+    handle
+        .update(cx, |ws, window, cx| {
+            assert_eq!((ws.active, ws.tabs.len()), (1, 2));
+            let source = ws.tabs[0].current().read(cx);
+            assert!(source.remote.as_ref().is_some_and(|remote| remote.active()));
+            assert!(source.bookmarks.is_some());
+            assert!(!visible(source).contains("qa"));
+            let target = ws.tabs[1].current().read(cx);
+            assert!(target.bookmarks.is_some() && target.host_dialog.is_some());
+            assert!(!target.focus.is_focused(window));
+        })
+        .unwrap();
+    // Never submit the address or interact with any bookmarks in the new tab.
+    press(handle, cx, "escape").await;
+    handle
+        .update(cx, |ws, _, cx| {
+            assert!(ws.tabs[1].current().read(cx).host_dialog.is_none());
+        })
+        .unwrap();
+    press(handle, cx, "ctrl-shift-w").await;
+    press(handle, cx, "ctrl-shift-b").await;
+    handle
+        .update(cx, |ws, window, cx| {
+            assert_eq!((ws.active, ws.tabs.len()), (0, 1));
+            let source = ws.tabs[0].current().read(cx);
+            assert!(source.bookmarks.is_none() && source.focus.is_focused(window));
+        })
+        .unwrap();
+    enter(handle, cx, "after-bookmarks");
+    wait(
+        handle,
+        cx,
+        |tem| visible(tem).contains("after-bookmarks"),
+        "original SSH shell after closing the bookmark tab",
+    )
+    .await;
+}
+
 pub(crate) async fn exercise(cx: &mut AsyncApp) {
     let bounds = cx.update(|cx| Bounds::centered(None, size(px(960.), px(600.)), cx));
     let handle = cx
@@ -99,7 +159,9 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
             "isolated echo",
         )
         .await;
-        if index == 1 {
+        if index == 0 {
+            bookmark_tab(handle, cx).await;
+        } else {
             handle
                 .update(cx, |ws, w, cx| {
                     ws.tabs[index].current().update(cx, |tem, cx| {

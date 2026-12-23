@@ -315,9 +315,17 @@ impl Tem {
         if pane.folded {
             return;
         }
-        let path = pane.path.clone().unwrap_or_else(|| match side {
+        let current = pane.path.clone();
+        let path = current.unwrap_or_else(|| match side {
             Side::Local => Location::Local(dirs::home_dir().unwrap_or_else(|| ".".into())),
-            Side::Remote => Location::Remote(".".into()),
+            Side::Remote => Location::Remote(
+                self.remote
+                    .as_ref()
+                    .map(|remote| remote.target.directory.as_str())
+                    .filter(|dir| !dir.is_empty())
+                    .unwrap_or(".")
+                    .to_owned(),
+            ),
         });
         self.browse(path, cx);
     }
@@ -328,7 +336,23 @@ impl Tem {
         }
     }
 
+    pub(super) fn sidebar_open(&self) -> bool {
+        self.files_open || self.bookmarks.is_some()
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bookmarks.is_some() {
+            self.open_bookmarks(window, cx);
+        } else {
+            self.toggle_files(window, cx);
+        }
+    }
+
     pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
+        self.bookmarks = None;
         self.files_open = !self.files_open;
         if self.files_open {
             self.refresh_files(Side::Local, cx);

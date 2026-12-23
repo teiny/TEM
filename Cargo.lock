@@ -248,6 +248,7 @@ dependencies = [
  "blake2",
  "cpufeatures",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -5861,8 +5862,10 @@ dependencies = [
 name = "tem"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "alacritty_terminal",
  "anyhow",
+ "argon2",
  "async-channel",
  "dirs",
  "embed-resource",
@@ -5871,6 +5874,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "pkcs8",
  "portable-pty",
  "rand 0.10.5",
  "resvg",
@@ -7744,6 +7748,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

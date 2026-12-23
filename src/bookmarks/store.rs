@@ -1,4 +1,9 @@
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -6,8 +11,10 @@ use tempfile::NamedTempFile;
 
 use crate::ssh::Endpoint;
 
+const VERSION: u8 = 1;
+
 // Deliberately separate from the login form. Never serialize its credentials.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bookmark {
     pub name: String,
@@ -15,90 +22,289 @@ pub(crate) struct Bookmark {
     pub username: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jump: Option<JumpBookmark>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub directory: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JumpBookmark {
+    pub address: String,
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<PathBuf>,
 }
 
 impl Bookmark {
-    fn normalize(&mut self) -> Result<()> {
-        for value in [&self.name, &self.address, &self.username] {
-            ensure!(
-                !value.trim().is_empty() && !value.chars().any(char::is_control),
-                "Invalid bookmark field"
-            );
+    pub(super) fn normalize(&mut self) -> Result<()> {
+        self.name = required(&self.name)?.to_owned();
+        normalize_host(
+            &mut self.address,
+            &mut self.username,
+            self.key_path.as_deref(),
+        )?;
+        if let Some(jump) = &mut self.jump {
+            normalize_host(
+                &mut jump.address,
+                &mut jump.username,
+                jump.key_path.as_deref(),
+            )?;
         }
-        self.name = self.name.trim().to_owned();
-        self.address = Endpoint::parse(&self.address)?.to_string();
-        self.username = self.username.trim().to_owned();
-        if let Some(path) = &self.key_path {
-            ensure!(path.is_absolute(), "Invalid key path");
+        if !self.group.is_empty() {
+            validate_group(&self.group)?;
         }
+        ensure!(
+            self.directory.is_empty()
+                || (self.directory.starts_with('/')
+                    && !self.directory.chars().any(char::is_control)),
+            "Invalid remote directory"
+        );
         Ok(())
     }
 }
 
-pub(crate) struct Book {
-    file: PathBuf,
+fn required(value: &str) -> Result<&str> {
+    ensure!(
+        !value.trim().is_empty() && !value.chars().any(char::is_control),
+        "Invalid bookmark field"
+    );
+    Ok(value.trim())
+}
+
+fn normalize_host(
+    address: &mut String,
+    username: &mut String,
+    key_path: Option<&Path>,
+) -> Result<()> {
+    *address = Endpoint::parse(required(address)?)?.to_string();
+    *username = required(username)?.to_owned();
+    if let Some(path) = key_path {
+        ensure!(path.is_absolute(), "Invalid key path");
+    }
+    Ok(())
+}
+
+fn validate_group(path: &str) -> Result<()> {
+    for (depth, part) in path.split('/').enumerate() {
+        ensure!(
+            depth < 32
+                && !matches!(part.trim(), "" | "." | "..")
+                && !part.chars().any(char::is_control),
+            "Invalid group path"
+        );
+    }
+    Ok(())
+}
+
+fn in_group(path: &str, parent: &str) -> bool {
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    version: u8,
+    groups: Vec<String>,
     items: Vec<Bookmark>,
 }
 
+impl Snapshot {
+    fn normalize(&mut self) -> Result<()> {
+        ensure!(self.version == VERSION, "Unsupported bookmark version");
+        for group in &self.groups {
+            validate_group(group)?;
+        }
+        for item in &mut self.items {
+            item.normalize()?;
+        }
+
+        // Keep empty groups even when the last bookmark moves or is removed.
+        let mut groups = BTreeSet::new();
+        for path in self
+            .groups
+            .iter()
+            .chain(self.items.iter().map(|item| &item.group))
+        {
+            let mut prefix = path.as_str();
+            while !prefix.is_empty() && groups.insert(prefix) {
+                let Some((parent, _)) = prefix.rsplit_once('/') else {
+                    break;
+                };
+                prefix = parent;
+            }
+        }
+        self.groups = groups.into_iter().map(String::from).collect();
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Book {
+    file: PathBuf,
+    data: Snapshot,
+}
+
 impl Book {
+    pub(super) fn directory(&self) -> &Path {
+        self.file.parent().unwrap_or(Path::new("."))
+    }
+
+    pub(super) fn reload(&self) -> Result<Self> {
+        Self::open(self.file.clone())
+    }
     pub fn local() -> Result<Self> {
         let data = dirs::data_local_dir().context("No local application data directory")?;
         Self::open(data.join("TEM").join("bookmarks.json"))
     }
 
     pub fn open(file: PathBuf) -> Result<Self> {
-        let mut items: Vec<Bookmark> = match fs::symlink_metadata(&file) {
+        let (groups, items) = match fs::symlink_metadata(&file) {
             Ok(meta) => {
                 ensure!(meta.is_file(), "Invalid bookmark file");
-                serde_json::from_slice(&fs::read(&file)?)?
+                Self::decode(&fs::read(&file)?)?
             }
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) if e.kind() == ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => return Err(e.into()),
         };
-        for item in &mut items {
-            item.normalize()?;
-        }
-        Ok(Self { file, items })
+        Ok(Self {
+            file,
+            data: Snapshot {
+                version: VERSION,
+                groups,
+                items,
+            },
+        })
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<(Vec<String>, Vec<Bookmark>)> {
+        // A legacy top-level array is upgraded in memory only, until the next save.
+        let mut data = if bytes.trim_ascii_start().starts_with(b"[") {
+            Snapshot {
+                version: VERSION,
+                groups: Vec::new(),
+                items: serde_json::from_slice(bytes)?,
+            }
+        } else {
+            serde_json::from_slice(bytes)?
+        };
+        data.normalize()?;
+        Ok((data.groups, data.items))
+    }
+
+    pub(super) fn encode(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec_pretty(&self.data)?)
     }
 
     pub fn items(&self) -> &[Bookmark] {
-        &self.items
+        &self.data.items
+    }
+
+    pub fn groups(&self) -> &[String] {
+        &self.data.groups
     }
 
     pub fn search(&self, query: &str) -> Vec<usize> {
-        let query = query.trim().to_lowercase();
-        self.items
+        let query = query.to_lowercase();
+        let terms: Vec<_> = query.split_whitespace().collect();
+        if terms.is_empty() {
+            return (0..self.items().len()).collect();
+        }
+        self.items()
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                query.is_empty()
-                    || [&item.name, &item.address, &item.username]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&query))
+                let fields = [&item.name, &item.group, &item.address, &item.username]
+                    .map(|field| field.to_lowercase());
+                terms
+                    .iter()
+                    .all(|&term| fields.iter().any(|field| field.contains(term)))
             })
             .map(|(index, _)| index)
             .collect()
     }
 
-    pub fn save(&mut self, index: Option<usize>, mut bookmark: Bookmark) -> Result<()> {
-        bookmark.normalize()?;
-        let mut items = self.items.clone();
-        if let Some(index) = index {
-            *items.get_mut(index).context("Missing bookmark")? = bookmark;
-        } else {
-            items.push(bookmark);
-        }
-        self.persist(items)
+    pub fn save(&mut self, index: Option<usize>, bookmark: Bookmark) -> Result<()> {
+        let Some(index) = index else {
+            return self.append(Vec::new(), vec![bookmark]);
+        };
+        let mut data = self.data.clone();
+        *data.items.get_mut(index).context("Missing bookmark")? = bookmark;
+        self.persist(data)
+    }
+
+    pub fn append(&mut self, groups: Vec<String>, items: Vec<Bookmark>) -> Result<()> {
+        let mut data = self.data.clone();
+        data.groups.extend(groups);
+        data.items.extend(items);
+        self.persist(data)
     }
 
     pub fn remove(&mut self, index: usize) -> Result<()> {
-        ensure!(index < self.items.len(), "Missing bookmark");
-        let mut items = self.items.clone();
-        items.remove(index);
-        self.persist(items)
+        ensure!(index < self.items().len(), "Missing bookmark");
+        let mut data = self.data.clone();
+        data.items.remove(index);
+        self.persist(data)
     }
 
-    fn persist(&mut self, items: Vec<Bookmark>) -> Result<()> {
+    pub fn add_group(&mut self, path: &str) -> Result<()> {
+        ensure!(
+            !self.groups().iter().any(|group| group == path),
+            "Group exists"
+        );
+        self.append(vec![path.into()], Vec::new())
+    }
+
+    pub fn rename_group(&mut self, from: &str, to: &str) -> Result<()> {
+        validate_group(to)?;
+        ensure!(
+            self.groups().iter().any(|group| group == from),
+            "Missing group"
+        );
+        ensure!(
+            !in_group(to, from) && !self.groups().iter().any(|group| group == to),
+            "Invalid group destination"
+        );
+        let mut data = self.data.clone();
+        for path in data
+            .groups
+            .iter_mut()
+            .chain(data.items.iter_mut().map(|item| &mut item.group))
+        {
+            if in_group(path, from) {
+                path.replace_range(..from.len(), to);
+            }
+        }
+        self.persist(data)
+    }
+
+    pub fn remove_group(&mut self, path: &str) -> Result<()> {
+        let index = self
+            .groups()
+            .iter()
+            .position(|group| group == path)
+            .context("Missing group")?;
+        ensure!(
+            !self
+                .groups()
+                .iter()
+                .any(|group| group != path && in_group(group, path))
+                && !self.items().iter().any(|item| item.group == path),
+            "Group not empty"
+        );
+        let mut data = self.data.clone();
+        data.groups.remove(index);
+        self.persist(data)
+    }
+
+    fn persist(&mut self, mut data: Snapshot) -> Result<()> {
+        data.normalize()?;
         let dir = self.file.parent().context("Invalid bookmark directory")?;
         fs::create_dir_all(dir)?;
         // The JSON file is replaced on save. Lock a stable sibling so another
@@ -110,117 +316,21 @@ impl Book {
             .open(self.file.with_extension("lock"))?;
         lock.try_lock()?;
         ensure!(
-            Self::open(self.file.clone())?.items == self.items,
+            Self::open(self.file.clone())?.data == self.data,
             "Bookmarks changed"
         );
+        let next = Self {
+            file: self.file.clone(),
+            data,
+        };
         let mut temp = NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut temp, &items)?;
+        temp.write_all(&next.encode()?)?;
         temp.as_file().sync_all()?;
         temp.persist(&self.file)?;
-        self.items = items;
+        *self = next;
         Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn example() -> Bookmark {
-        Bookmark {
-            name: "测试服务器".into(),
-            address: "EXAMPLE.org".into(),
-            username: "Alice".into(),
-            key_path: None,
-        }
-    }
-
-    #[test]
-    fn search_and_edit_reopened_bookmarks_by_original_index() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("TEM/bookmarks.json");
-        let mut book = Book::open(path.clone()).unwrap();
-        book.save(None, example()).unwrap();
-        let mut second = Bookmark {
-            name: "部署 主机".into(),
-            address: "[::1]:2222".into(),
-            username: "ops".into(),
-            key_path: Some(dir.path().join("私钥 path")),
-        };
-        book.save(None, second.clone()).unwrap();
-        let mut book = Book::open(path.clone()).unwrap();
-        assert_eq!(book.items()[0].address, "example.org:22");
-        assert_eq!(book.search("EXAMPLE"), [0]);
-        assert_eq!(book.search("部署"), [1]);
-        assert_eq!(book.search("2222"), [1]);
-        assert_eq!(book.search(" ALICE "), [0]);
-        assert_eq!(book.search(""), [0, 1]);
-        assert_eq!(book.items()[1], second);
-        second.username = "deploy".into();
-        book.save(Some(book.search("ops")[0]), second.clone())
-            .unwrap();
-        book.remove(0).unwrap();
-        let mut book = Book::open(path.clone()).unwrap();
-        assert_eq!(book.items(), &[second]);
-        book.remove(0).unwrap();
-        assert!(Book::open(path).unwrap().items().is_empty());
-    }
-
-    #[test]
-    fn only_connection_metadata_and_the_key_path_are_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("key");
-        fs::write(&key, b"secret fixture bytes").unwrap();
-        let path = dir.path().join("bookmarks.json");
-        let mut book = Book::open(path.clone()).unwrap();
-        book.save(
-            None,
-            Bookmark {
-                key_path: Some(key.clone()),
-                ..example()
-            },
-        )
-        .unwrap();
-        let stored: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(
-            stored,
-            serde_json::json!([{
-                "name": "测试服务器", "address": "example.org:22", "username": "Alice", "key_path": key
-            }])
-        );
-    }
-
-    #[test]
-    fn stale_or_invalid_edits_never_replace_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bookmarks.json");
-        let mut book = Book::open(path.clone()).unwrap();
-        let mut other = Book::open(path.clone()).unwrap();
-        book.save(None, example()).unwrap();
-        let saved = fs::read(&path).unwrap();
-        assert!(other.save(None, example()).is_err());
-        assert!(other.items().is_empty());
-        for invalid in [
-            Bookmark {
-                name: " ".into(),
-                ..example()
-            },
-            Bookmark {
-                username: "a\nb".into(),
-                ..example()
-            },
-            Bookmark {
-                address: "host:0".into(),
-                ..example()
-            },
-        ] {
-            assert!(book.save(Some(0), invalid).is_err());
-        }
-        assert_eq!(fs::read(&path).unwrap(), saved);
-        fs::write(&path, b"[").unwrap();
-        assert!(Book::open(path.clone()).is_err());
-        assert!(book.remove(0).is_err());
-        assert_eq!(fs::read(path).unwrap(), b"[");
-        assert_eq!(book.items().len(), 1);
-    }
-}
+mod tests;

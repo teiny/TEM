@@ -33,11 +33,11 @@ pub(crate) struct Find {
 
 impl Tem {
     pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_dialog.is_some()
-            || self.bookmarks.is_some()
-            || !self.composition.text.is_empty()
-        {
+        if self.dialog_open() || !self.composition.text.is_empty() {
             return;
+        }
+        if self.layout(window).overlay {
+            self.toggle_sidebar(window, cx);
         }
         let parent = cx.weak_entity();
         let find = self.find.get_or_insert_with(|| {

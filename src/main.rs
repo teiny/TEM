@@ -47,6 +47,7 @@ struct Tem {
     app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     bookmarks: Option<gpui::Entity<bookmarks::BookmarkDialog>>,
+    bookmark_modal: bool,
     ports_open: bool,
     remote: Option<remote::Remote>,
     files_open: bool,
@@ -115,6 +116,7 @@ impl Tem {
             app_icon: frame::app_icon(cx),
             host_dialog: None,
             bookmarks: None,
+            bookmark_modal: false,
             ports_open: false,
             remote: None,
             files_open: false,
@@ -188,7 +190,7 @@ impl Tem {
     }
 
     fn dialog_open(&self) -> bool {
-        self.host_dialog.is_some() || self.bookmarks.is_some() || self.ports_open
+        self.host_dialog.is_some() || self.bookmark_modal || self.ports_open
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -207,7 +209,7 @@ impl Tem {
 
     fn select(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.layout(window).overlay {
-            self.toggle_files(window, cx);
+            self.toggle_sidebar(window, cx);
             return;
         }
         window.focus(&self.focus, cx);
@@ -282,7 +284,7 @@ impl Tem {
                     this.active_screen().paint(
                         bounds,
                         &this.composition,
-                        active && this.interactive() && !covered,
+                        active && this.interactive() && !covered && focus.is_focused(window),
                         window,
                         cx,
                     );
@@ -328,8 +330,8 @@ impl Render for Tem {
                     .min_h_0()
                     .overflow_hidden()
                     .when(layout.rail, |d| d.child(self.activity_bar(cx)))
-                    .when(self.files_open && !layout.overlay, |d| {
-                        d.child(self.file_panel(&layout, cx))
+                    .when(self.sidebar_open() && !layout.overlay, |d| {
+                        d.child(self.sidebar(&layout, cx))
                     })
                     .child(
                         div()
@@ -341,15 +343,22 @@ impl Render for Tem {
                             .child(terminals)
                             .children(self.transfer_panel(&layout, cx)),
                     )
-                    .when(layout.overlay, |d| d.child(self.file_panel(&layout, cx))),
+                    .when(layout.overlay, |d| d.child(self.sidebar(&layout, cx))),
             )
             .child(self.status_bar(&layout, grid, cx))
-            .children(self.disconnect_notice(layout.queue_height, cx))
+            .when(!layout.overlay, |d| {
+                d.children(
+                    self.disconnect_notice(layout.queue_height, cx)
+                        .map(|notice| {
+                            notice.left(window.viewport_size().width - layout.area.width)
+                        }),
+                )
+            })
             .children(self.host_dialog.clone())
             .when(self.ports_open, |body| {
                 body.children(self.remote.as_ref().map(|r| r.ports.clone()))
             })
-            .children(self.bookmarks.clone());
+            .when(self.bookmark_modal, |d| d.children(self.bookmarks.clone()));
         self.frame(body, window, cx)
     }
 }

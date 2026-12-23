@@ -4,6 +4,8 @@ use gpui::{MouseButton, PathPromptOptions};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
+mod credentials;
+
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Field {
     #[default]
@@ -20,6 +22,8 @@ pub(crate) struct JumpInfo {
 }
 
 pub(crate) struct LoginTarget {
+    pub bookmarked: bool,
+    pub directory: String,
     pub address: String,
     pub username: String,
     pub store: HostStore,
@@ -39,6 +43,7 @@ pub(super) struct LoginForm {
     error: Option<&'static str>,
     invalid_username: bool,
     invalid_secret: bool,
+    credentials: credentials::Controls,
 }
 
 fn byte_offset(text: &str, mut units: usize) -> Option<usize> {
@@ -82,7 +87,7 @@ impl LoginForm {
     fn set_method(&mut self, use_key: bool) {
         if self.use_key != use_key {
             self.use_key = use_key;
-            self.secret = Zeroizing::default();
+            self.reset_identity();
             self.invalid_secret = false;
             if !self.invalid_username {
                 self.error = None;
@@ -93,6 +98,22 @@ impl LoginForm {
                 Field::Secret
             });
         }
+    }
+
+    fn reset_identity(&mut self) {
+        self.secret = Zeroizing::default();
+        self.credentials = Default::default();
+        if self.active == Field::Secret {
+            self.selection = 0..0;
+        }
+    }
+
+    fn set_key_path(&mut self, path: Option<PathBuf>) {
+        self.reset_identity();
+        self.path = path;
+        self.invalid_secret = false;
+        self.focus(Field::Secret);
+        self.error = None;
     }
 
     pub(super) fn selection(&self) -> Range<usize> {
@@ -129,6 +150,11 @@ impl LoginForm {
             }
             None => self.selection.clone(),
         };
+        let replaces_all = range.start == 0 && range.end == value.len();
+        match self.active {
+            Field::Username => self.reset_identity(),
+            Field::Secret => self.credentials.edited(replaces_all),
+        }
         if text.chars().any(char::is_control) {
             match self.active {
                 Field::Username => self.invalid_username = true,
@@ -149,6 +175,7 @@ impl LoginForm {
         match self.active {
             Field::Username => self.username.replace_range(range, text),
             Field::Secret => {
+                let value = &self.secret;
                 let mut next = Zeroizing::new(String::with_capacity(
                     value.len() - range.len() + text.len(),
                 ));
@@ -232,6 +259,7 @@ impl LoginForm {
         };
         self.selection = 0..0;
         self.error = None;
+        self.credentials.edited(true);
         Ok(Login {
             username: self.username.trim().to_owned(),
             credentials,
@@ -265,11 +293,7 @@ impl HostDialog {
                 }
                 match paths {
                     Ok(Ok(Some(mut files))) => {
-                        this.login.path = files.pop();
-                        this.login.secret = Zeroizing::default();
-                        this.login.invalid_secret = false;
-                        this.login.focus(Field::Secret);
-                        this.login.error = None;
+                        this.login.set_key_path(files.pop());
                     }
                     Ok(Ok(None)) => return,
                     _ => {
@@ -291,7 +315,11 @@ impl HostDialog {
         let Ok(endpoint) = Endpoint::parse(&self.address) else {
             return;
         };
-        let login = match self.login.take_login() {
+        let login = match self
+            .login
+            .check_vault(cx)
+            .and_then(|_| self.login.take_login())
+        {
             Ok(login) => login,
             Err(message) => {
                 self.login.error = Some(message);
@@ -305,6 +333,8 @@ impl HostDialog {
             return;
         };
         let target = LoginTarget {
+            bookmarked: self.bookmarked,
+            directory: self.directory.clone(),
             address: endpoint.to_string(),
             username: login.username.clone(),
             key_path: match &login.credentials {
@@ -317,6 +347,7 @@ impl HostDialog {
                 _ => None,
             },
         };
+        let save = self.pending_save(&login);
         let attempt = match &self.route {
             Route::Via { handle, .. } => {
                 LoginAttempt::via_jump(endpoint, store, login, handle.clone())
@@ -345,6 +376,11 @@ impl HostDialog {
                 let Some(parent) = this.parent.upgrade() else {
                     return;
                 };
+                if status.is_ok()
+                    && let Some(save) = save
+                {
+                    save.write(window, cx);
+                }
                 if matches!(this.route, Route::Jump { .. }) {
                     match status.and_then(|()| attempt.into_jump()) {
                         Ok(handle) => {
@@ -601,10 +637,15 @@ impl HostDialog {
             .when_some(self.login.error, |line, error| {
                 line.child(div().text_color(rgb(0xf48771)).child(error))
             })
-            .child(div().text_color(rgb(0xababab)).child(tr(
-                "密码和私钥口令仅用于本次登录，不会保存。",
-                "TEM uses your password or passphrase only for this login and never saves it.",
-            )))
+            .when(self.bookmarked, |form| {
+                form.child(self.credential_controls(cx))
+            })
+            .when(!self.bookmarked, |form| {
+                form.child(div().text_color(rgb(0xababab)).child(tr(
+                    "密码和私钥口令仅用于本次登录，不会保存。",
+                    "TEM uses your password or passphrase only for this login and never saves it.",
+                )))
+            })
     }
 }
 

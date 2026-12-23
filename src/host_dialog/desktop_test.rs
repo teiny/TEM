@@ -1,9 +1,11 @@
 //! Exercise the live window against an isolated server and trust directory.
 use super::*;
+use crate::bookmarks::vault::{self, CredentialsVault};
 use crate::ssh::auth_tests::desktop_server;
 use crate::windows_test::visible;
 use gpui::{AnyWindowHandle, AsyncApp, Keystroke, WindowHandle};
 use std::time::Duration;
+use zeroize::Zeroizing;
 
 pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let press = |cx: &mut AsyncApp, key: &'static str| {
@@ -29,6 +31,19 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         press(cx, c);
     }
     let dir = tempfile::tempdir().unwrap();
+    let vault_dir = tempfile::tempdir().unwrap();
+    let vault_path = vault_dir.path().join("test.temvault");
+    let test_vault = executor
+        .spawn(async move {
+            let master = Zeroizing::new(format!("{:032x}", rand::random::<u128>()));
+            CredentialsVault::create(vault_path, &master)
+        })
+        .await
+        .unwrap();
+    cx.update(|cx| {
+        assert!(vault::active(cx).is_none());
+        vault::activate(Some(test_vault), cx);
+    });
     let (started, writing) = tokio::sync::oneshot::channel();
     let (resume, paused) = tokio::sync::oneshot::channel();
     let (address, username, password, finished) = desktop_server(Some((started, paused)));
@@ -86,9 +101,24 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     press(cx, "enter");
     wait_for(cx, |state| matches!(state, State::Login)).await;
     // The saved username is already in place and the password must still be empty.
-    dialog.update(cx, |view, _| {
-        assert!(view.login.text_for_range(0..1).is_none())
+    let slot = dialog.update(cx, |view, cx| {
+        assert!(view.bookmarked && view.login.text_for_range(0..1).is_none());
+        view.toggle_credential_save(cx);
+        view.credential_slot().unwrap()
     });
+    let stored = async |cx: &mut AsyncApp| {
+        let vault = cx.update(|cx| vault::active(cx).unwrap());
+        let key = slot.clone();
+        executor
+            .spawn(async move {
+                vault.get(&key).unwrap().map(|(account, bytes)| {
+                    let bytes = Zeroizing::new(bytes);
+                    assert!(account == username);
+                    bytes
+                })
+            })
+            .await
+    };
     frame().await;
     press(cx, "x");
     dialog.update(cx, |view, _| {
@@ -99,6 +129,10 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     dialog.update(cx, |view, _| {
         assert!(view.login.text_for_range(0..1).is_none())
     });
+    assert!(
+        stored(cx).await.is_none(),
+        "failed login wrote a credential"
+    );
     replace(cx, &password);
     press(cx, "enter");
     let wait_remote = async |cx: &mut AsyncApp, marker: &str| {
@@ -116,6 +150,18 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         panic!("missing remote marker {marker}");
     };
     wait_remote(cx, "SESSION-1").await;
+    // Saving runs independently of shell startup.
+    for _ in 0..30 {
+        if stored(cx).await.is_some() {
+            break;
+        }
+        frame().await;
+    }
+    assert!(
+        stored(cx)
+            .await
+            .is_some_and(|bytes| bytes.as_slice() == password.as_bytes())
+    );
     crate::explorer::desktop_test::exercise(handle, cx, dir.path(), writing, resume).await;
     let initial = handle
         .update(cx, |tem, window, cx| {
@@ -162,15 +208,47 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
         .unwrap();
     reconnect.update(cx, |view, cx| {
-        assert!(matches!(view.state, State::Login) && view.reconnect);
+        assert!(matches!(view.state, State::Login) && view.reconnect && view.bookmarked);
+        assert!(view.login.text_for_range(0..1).is_none());
+        assert!(view.credential_slot().unwrap() == slot);
+        view.access_credential(false, cx);
+    });
+    let wait_credential = async |cx: &mut AsyncApp, expected: &str| {
+        for _ in 0..30 {
+            frame().await;
+            if reconnect.update(cx, |view, _| view.credential_ready(expected)) {
+                return;
+            }
+        }
+        panic!("credential action did not finish in the login dialog");
+    };
+    wait_credential(cx, &password).await;
+    reconnect.update(cx, |view, cx| {
+        assert!(view.login.text_for_range(0..1).as_deref() == Some("•"));
+        view.access_credential(true, cx);
+    });
+    wait_credential(cx, "").await;
+    assert!(
+        stored(cx).await.is_none(),
+        "forgotten credential still present"
+    );
+    cx.update(|cx| {
+        vault::activate(None, cx);
+        assert!(vault::active(cx).is_none());
+    });
+    vault_dir.close().unwrap();
+    reconnect.update(cx, |view, cx| {
         assert!(view.login.text_for_range(0..1).is_none());
         view.login.edit(None, &password);
         cx.notify();
     });
     press(cx, "enter");
     wait_remote(cx, "SESSION-2").await;
+    println!(
+        "Vault saved only after authentication, filled and forgot, manual login with locked vault OK"
+    );
     // Reconnection must not reuse the inaccessible path from the old session.
-    crate::explorer::desktop_test::check_remote(handle, cx, "/").await;
+    crate::explorer::desktop_test::check_remote(handle, cx, "/中文 目录").await;
     press(cx, "ctrl-shift-e");
     handle
         .update(cx, |tem, w, cx| {
@@ -234,6 +312,32 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let frame = || executor.timer(Duration::from_millis(70));
     let dir = tempfile::tempdir().unwrap();
     let server = desktop_jump();
+    // Opening a saved route starts at the jump, with an independent target form.
+    handle
+        .update(cx, |tem, w, cx| {
+            let bookmark = crate::bookmarks::Bookmark {
+                name: "jump".into(),
+                address: TARGET.into(),
+                username: "destination".into(),
+                directory: "/srv".into(),
+                jump: Some(crate::bookmarks::JumpBookmark {
+                    address: server.address.clone(),
+                    username: "jump-user".into(),
+                    key_path: None,
+                }),
+                ..Default::default()
+            };
+            tem.connect_bookmark(bookmark, w, cx);
+            let dialog = tem.host_dialog.as_ref().unwrap().read(cx);
+            assert!(
+                dialog.bookmarked && dialog.address == server.address && dialog.directory == "/srv"
+            );
+            assert!(matches!(&dialog.route,Route::Jump{destination,..} if destination==TARGET));
+        })
+        .unwrap();
+    frame().await;
+    press(cx, "escape");
+    frame().await;
     press(cx, "ctrl-shift-h");
     frame().await;
     let dialog = handle
