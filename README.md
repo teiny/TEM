@@ -23,7 +23,7 @@ same window. You can keep typing in the shell while files transfer.
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
-| Host bookmarks | Organize hosts in nested groups, search by multiple keywords and connect in a new tab. Set a jump host and SFTP starting folder. |
+| Host bookmarks | Organize hosts in nested groups and click a search result to connect. Automatically log in to a jump host and destination and open a specific SFTP folder. |
 | Credentials and migration | Import Electerm hosts and groups, remember logins in an optional vault, merge bookmark JSON or move your full profile between devices using an encrypted `.tem` backup. Logs stay on the original device. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
@@ -97,9 +97,13 @@ in the terminal. Use the files and bookmark icons to switch panels.
 Choose **Via Jump Host** in a bookmark to specify the address, username and login
 method for one SSH jump host. Set **SFTP folder** to an absolute remote path
 such as `/srv/app` to start there in the Explorer without running shell commands.
-After opening a bookmark, check the address and press Enter to verify the host.
-Editing the address in the connection dialog clears the prefilled login details
-and starting folder.
+
+Opening a bookmark starts verification immediately. For trusted hosts, TEM
+logs in with a matching credential from the unlocked vault or an unencrypted
+local private key. On a jump route it connects to the destination as soon
+as the jump login succeeds. Check each new host's fingerprint before choosing
+**Trust and Save**. A changed host key blocks the connection. If a password
+or passphrase is missing, enter it when prompted. You can retry a failed login manually.
 
 TEM stores bookmarks in `TEM/bookmarks.json` under the local application data
 directory. Deleting a bookmark leaves the trusted host key in place.
@@ -109,13 +113,15 @@ directory. Deleting a bookmark leaves the trusted host key in place.
 Saving is off by default. Choose **Vault** in the sidebar to create or unlock
 `TEM/credentials.temvault` with a master password of at least 12 characters.
 When connecting from a bookmark, choose **Save to Vault** to store a password
-or key passphrase after successful authentication. Next time, choose **Fill from Vault**,
-check the account and click **Log In**.
+or key passphrase after successful authentication. Keep the vault unlocked
+to use the matching credential automatically the next time you open the bookmark.
 
 Jump hosts and destinations have separate entries. A match requires the same host,
 account, authentication method, key path and route. Identical profiles can share a credential.
-To remove one, choose **Forget** on the corresponding login screen before editing or
-deleting the bookmark. Choose **Lock Vault** or quit TEM to lock it.
+To use a different credential or manage a saved one, right-click the bookmark and
+choose **Log In Manually…**. This skips automatic filling and submission for this
+connection. Use **Fill from Vault** or **Forget** on the corresponding login screen.
+Choose **Lock Vault** or quit TEM to lock it.
 Keep your master password safe. TEM cannot recover it.
 
 ### Import and export
@@ -177,8 +183,8 @@ the original record. Contact the administrator before trying again.
 
 ## Log in over SSH
 
-After verifying the host, choose **Continue to Login** or press
-Enter. Enter your username, then choose a method.
+When connecting manually with `Ctrl+Shift+H`, verify the host and choose
+**Continue to Login** or press Enter. Enter your username, then choose a method.
 
 - **Password** — Enter your SSH account password.
 - **Private Key** — Choose **Choose Key** to open a
@@ -195,7 +201,7 @@ or passphrase and try again.
 
 1. In a local terminal, press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the initial address field, `Ctrl+J` switches between this mode and **Direct**.
 2. Enter the jump host, for example `gateway.example.org:22`. Verify its fingerprint and log in. TEM does not request a shell on this host.
-3. Enter the destination, for example `app.internal:2222`. If you opened a bookmark first, its details apply to this step. Check the destination's own fingerprint and log in with its credentials.
+3. Enter the destination, for example `app.internal:2222`. Check the destination's own fingerprint and log in with its credentials.
 
 The jump host resolves the destination name and must allow SSH `direct-tcpip` channels.
 TEM never falls back to a direct connection. Each host can use a different password or private key.

@@ -55,8 +55,8 @@ impl Controls {
             notice
         } else if self.save.is_some() {
             tr(
-                "认证成功后将密码或非空私钥口令存入凭据库。",
-                "After authentication, TEM saves the password or nonempty passphrase in the vault.",
+                "认证成功后保存密码或口令。凭据库解锁时，点击书签会自动使用。",
+                "After login, TEM saves this credential and uses it when you open the bookmark with the vault unlocked.",
             )
         } else {
             tr(
@@ -68,6 +68,16 @@ impl Controls {
 }
 
 impl LoginForm {
+    fn prepare_bookmark(&mut self, source: Unlock, entry: Option<Entry>) -> Result<bool, Error> {
+        if entry.is_none() {
+            // An unencrypted private key can be used without a vault entry.
+            return Ok(self.use_key);
+        }
+        self.secret = decode(self.username.trim(), entry)?;
+        self.credentials.filled = Some(source);
+        Ok(true)
+    }
+
     fn slot(&self, address: &str, scope: Scope<'_>) -> Result<String, Error> {
         let username = self.username.trim();
         if username.is_empty() || self.invalid_username {
@@ -177,7 +187,85 @@ fn decode(username: &str, value: Option<Entry>) -> Result<Secret, Error> {
     Ok(Zeroizing::new(text.to_owned()))
 }
 
+fn read(vault: &CredentialsVault, slot: &str) -> anyhow::Result<Option<Entry>> {
+    vault
+        .get(slot)
+        .map(|value| value.map(|(account, bytes)| (account, Zeroizing::new(bytes))))
+}
+
 impl HostDialog {
+    // Entered once per verified bookmark hop. Authentication failures return
+    // to the editable form, never to this automatic path.
+    pub(in crate::host_dialog) fn bookmark_login(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Login;
+        if !self.automatic {
+            return;
+        }
+        if self.login.use_key
+            && !self
+                .login
+                .path
+                .as_deref()
+                .is_some_and(crate::bookmarks::local_key_path)
+        {
+            self.login.error = Some(tr(
+                "请先选择本地私钥。",
+                "Choose a local private key first.",
+            ));
+            return;
+        }
+        let Some(vault) = vault::active(cx) else {
+            // A private key may not require a passphrase. Password logins
+            // without a credential always wait for the user.
+            if self.login.use_key {
+                self.submit_login(cx);
+            }
+            return;
+        };
+        let Ok(slot) = self.credential_slot() else {
+            return;
+        };
+        let source = Arc::downgrade(&vault);
+        let key = slot.clone();
+        self.state = State::ReadingCredential;
+        self.task = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { read(&vault, &key) })
+                .await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !matches!(this.state, State::ReadingCredential) {
+                    return;
+                }
+                this.state = State::Login;
+                if !same_unlock(&source, vault::active(cx).as_ref())
+                    || this.credential_slot().as_ref() != Ok(&slot)
+                {
+                    this.login.error = Some(tr(
+                        "登录信息已变化，请手动登录。",
+                        "Login details changed. Log in manually.",
+                    ));
+                } else {
+                    let ready = result
+                        .map_err(|_| {
+                            tr(
+                                "无法读取凭据库，请手动登录。",
+                                "Cannot read the vault. Log in manually.",
+                            )
+                        })
+                        .and_then(|entry| this.login.prepare_bookmark(source, entry));
+                    match ready {
+                        Ok(true) => this.submit_login(cx),
+                        Ok(false) => {}
+                        Err(message) => this.login.error = Some(message),
+                    }
+                }
+                window.notify_text_input_changed(&this.focus);
+                cx.notify();
+            });
+        }));
+    }
+
     pub(in crate::host_dialog) fn credential_slot(&self) -> Result<String, Error> {
         let scope = match &self.route {
             Route::Direct => Scope::Direct,
@@ -231,9 +319,7 @@ impl HostDialog {
             if forget {
                 vault.forget(&key).map(|_| None)
             } else {
-                vault
-                    .get(&key)
-                    .map(|value| value.map(|(account, bytes)| (account, Zeroizing::new(bytes))))
+                read(&vault, &key)
             }
         });
         cx.spawn(async move |view, cx| {

@@ -88,6 +88,27 @@ fn normalize_host(
     Ok(())
 }
 
+pub(crate) fn local_key_path(path: &Path) -> bool {
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || !path
+            .to_str()
+            .is_some_and(|p| !p.chars().any(char::is_control))
+    {
+        return false;
+    }
+    // A foreign or network path needs an explicit choice on this computer.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 fn validate_group(path: &str) -> Result<()> {
     for (depth, part) in path.split('/').enumerate() {
         ensure!(

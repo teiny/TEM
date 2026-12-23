@@ -2,7 +2,7 @@
 //! never a second read of a possibly replaced archive.
 use super::{KEY_LIMIT, VaultFile, host_key_name, private_key, transaction};
 use crate::bookmarks::{
-    store::{Book, Bookmark, Snapshot},
+    store::{Book, Bookmark, Snapshot, local_key_path},
     vault::{RestoreRecords, unique_map},
 };
 use anyhow::{Context, Result, ensure};
@@ -75,27 +75,6 @@ fn key_name(name: &str) -> String {
         name.replace('\\', "/")
     } else {
         name.to_owned()
-    }
-}
-
-fn local_path(path: &Path) -> bool {
-    if !path.is_absolute()
-        || path.file_name().is_none()
-        || !path
-            .to_str()
-            .is_some_and(|p| !p.chars().any(char::is_control))
-    {
-        return false;
-    }
-    // A foreign or network path needs an explicit choice on this computer.
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    {
-        true
     }
 }
 
@@ -203,7 +182,7 @@ impl Restore {
     pub(crate) fn map_path(&mut self, index: usize, path: PathBuf) -> Result<()> {
         ensure!(
             index < self.external.len()
-                && local_path(&path)
+                && local_key_path(&path)
                 && !path.starts_with(self.root.join("restored-keys")),
             "Invalid local path"
         );
@@ -214,7 +193,7 @@ impl Restore {
     pub(crate) fn path_requires_mapping(&self, index: usize) -> bool {
         !self.mapped.contains_key(&index)
             && self.external.get(index).is_some_and(|name| {
-                !local_path(Path::new(name))
+                !local_key_path(Path::new(name))
                     || Path::new(name).starts_with(self.root.join("restored-keys"))
             })
     }

@@ -1,6 +1,89 @@
 //! A real SSH server per tab, with its own host key, account and SFTP tree.
 use super::*;
+use crate::bookmarks::{
+    Bookmark,
+    vault::{CredentialsVault, Scope},
+};
 use crate::host_dialog::LoginTarget;
+
+pub(crate) struct SavedHost {
+    pub dir: tempfile::TempDir,
+    pub bookmark: Bookmark,
+    pub vault: Option<CredentialsVault>,
+    pub stopped: Receiver<()>,
+}
+
+// Exercise both connections through the real UI. The first is only the host
+// key probe, and only the second may receive an authentication request.
+pub(crate) async fn saved_host(use_key: bool) -> SavedHost {
+    let (send, ready) = bounded(1);
+    spawn_worker(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = key();
+        let mut fixture = Fixture::new(&dir, &identity).await;
+        fixture.store = HostStore::new(dir.path().join("host-keys"));
+        fixture.trust();
+        let mut bookmark = Bookmark {
+            group: "研发/测试".into(),
+            name: "QA".into(),
+            address: fixture.endpoint.to_string(),
+            username: USER.into(),
+            ..Default::default()
+        };
+        let vault = if use_key {
+            let path = dir.path().join("local-key");
+            identity.write_openssh_file(&path, LineEnding::LF).unwrap();
+            bookmark.key_path = Some(path);
+            None
+        } else {
+            let vault =
+                CredentialsVault::create(dir.path().join("credentials.temvault"), &secret())
+                    .unwrap();
+            let slot = Scope::Direct.slot(&bookmark.address, USER, None).unwrap();
+            vault.set(&slot, USER, &fixture.account.password).unwrap();
+            Some(vault)
+        };
+        let (done, stopped) = bounded(1);
+        assert!(
+            send.send(SavedHost {
+                dir,
+                bookmark,
+                vault,
+                stopped
+            })
+            .await
+            .is_ok()
+        );
+        let config = Arc::new(server::Config {
+            keys: vec![fixture.host],
+            ..Default::default()
+        });
+        let serve = async {
+            for terminal in [Terminal::Disabled, Terminal::Echo(3)] {
+                let (stream, peer) = fixture.listener.accept().await.unwrap();
+                assert!(peer.ip().is_loopback());
+                let handler = fixture
+                    .account
+                    .connection(terminal, Service::with_pauses(None, None));
+                let (_, session) = server::start_stream(config.clone(), stream, handler)
+                    .await
+                    .unwrap();
+                let _ = session.await;
+                assert_eq!(
+                    fixture.account.contacted.load(Ordering::SeqCst),
+                    matches!(terminal, Terminal::Echo(3))
+                );
+            }
+        };
+        timeout(Duration::from_secs(20), serve)
+            .await
+            .expect("saved host connection still open");
+        drop(fixture.listener);
+        let _ = done.try_send(());
+    })
+    .unwrap();
+    ready.recv().await.expect("saved host fixture failed")
+}
 
 pub(crate) struct Host {
     pub target: LoginTarget,

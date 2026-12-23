@@ -26,8 +26,14 @@ use gpui::{
 use input::{Cursor, Field};
 use std::collections::HashSet;
 use store::Book;
-pub(crate) use store::{Bookmark, JumpBookmark};
+pub(crate) use store::{Bookmark, JumpBookmark, local_key_path};
 use tree::Row;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginMode {
+    Automatic,
+    Manual,
+}
 
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Mode {
@@ -71,7 +77,14 @@ impl Tem {
             if self.files_open {
                 self.toggle_files(window, cx);
             }
-            self.bookmarks = Some(BookmarkDialog::open(Book::local(), window, cx));
+            #[cfg(all(test, windows))]
+            let book = self
+                .bookmark_test_root
+                .as_ref()
+                .map_or_else(Book::local, |root| Book::open(root.join("bookmarks.json")));
+            #[cfg(not(all(test, windows)))]
+            let book = Book::local();
+            self.bookmarks = Some(BookmarkDialog::open(book, window, cx));
         }
         window.invalidate_character_coordinates();
         cx.notify();
@@ -123,7 +136,7 @@ impl BookmarkDialog {
         });
     }
 
-    fn activate(&mut self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate(&mut self, row: Row, mode: LoginMode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != Mode::List {
             return;
         }
@@ -160,10 +173,10 @@ impl BookmarkDialog {
                     return;
                 }
                 if let Some(workspace) = tem.workspace.as_ref().and_then(|ws| ws.upgrade()) {
-                    workspace.update(cx, |ws, cx| ws.open_bookmark(item, window, cx));
+                    workspace.update(cx, |ws, cx| ws.open_bookmark(item, mode, window, cx));
                 } else {
                     self.close(window, cx);
-                    parent.update(cx, |tem, cx| tem.connect_bookmark(item, window, cx));
+                    parent.update(cx, |tem, cx| tem.connect_bookmark(item, mode, window, cx));
                 }
             }
         }
@@ -363,7 +376,7 @@ impl BookmarkDialog {
             }
             (Mode::List, "enter") if !event.is_held => {
                 if let Some(row) = selected {
-                    self.activate(row, window, cx);
+                    self.activate(row, LoginMode::Automatic, window, cx);
                 }
             }
             (Mode::List, "f2") if !event.is_held => {

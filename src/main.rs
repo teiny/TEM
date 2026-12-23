@@ -48,6 +48,8 @@ struct Tem {
     app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     bookmarks: Option<gpui::Entity<bookmarks::BookmarkDialog>>,
+    #[cfg(all(test, windows))]
+    bookmark_test_root: Option<std::path::PathBuf>,
     bookmark_modal: bool,
     ports_open: bool,
     remote: Option<remote::Remote>,
@@ -117,6 +119,8 @@ impl Tem {
             app_icon: frame::app_icon(cx),
             host_dialog: None,
             bookmarks: None,
+            #[cfg(all(test, windows))]
+            bookmark_test_root: None,
             bookmark_modal: false,
             ports_open: false,
             remote: None,

@@ -405,6 +405,9 @@ impl HostDialog {
                             this.selection = this.address.len()..this.address.len();
                             this.login = form;
                             this.state = if same_hop { State::Login } else { State::Input };
+                            if this.bookmarked && !this.reconnect {
+                                this.start(cx);
+                            }
                             window.notify_text_input_changed(&this.focus);
                         }
                         Err(error) => this.login_failed(error),

@@ -51,13 +51,23 @@ fn enter(handle: Handle, cx: &mut AsyncApp, text: &str) {
         .unwrap();
 }
 
-async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp) {
-    let dir = tempfile::tempdir().unwrap();
+async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp, use_key: bool) {
+    use crate::bookmarks::vault;
+    let tabs::SavedHost {
+        dir,
+        bookmark,
+        vault: unlocked,
+        stopped,
+    } = tabs::saved_host(use_key).await;
+    cx.update(|cx| {
+        assert!(vault::active(cx).is_none());
+        vault::activate(unlocked, cx);
+    });
     let width = handle
         .update(cx, |ws, window, cx| {
             ws.tabs[0].current().update(cx, |tem, cx| {
                 assert!(tem.interactive() && tem.remote.is_some());
-                crate::bookmarks::desktop_test::open_panel(tem, dir.path(), window, cx);
+                crate::bookmarks::desktop_test::open_panel(tem, dir.path(), bookmark, window, cx);
                 assert!(!tem.focus.is_focused(window));
                 tem.bounds.size.width
             })
@@ -73,6 +83,14 @@ async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp) {
     for key in ["q", "a", "enter"] {
         press(handle, cx, key).await;
     }
+    // No address confirmation, login button or password input after selection.
+    wait(
+        handle,
+        cx,
+        |tem| tem.interactive() && visible(tem).contains("SESSION-3"),
+        "automatic bookmark login",
+    )
+    .await;
     handle
         .update(cx, |ws, window, cx| {
             assert_eq!((ws.active, ws.tabs.len()), (1, 2));
@@ -81,24 +99,28 @@ async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp) {
             assert!(source.bookmarks.is_some());
             assert!(!visible(source).contains("qa"));
             let target = ws.tabs[1].current().read(cx);
-            assert!(target.bookmarks.is_some() && target.host_dialog.is_some());
-            assert!(!target.focus.is_focused(window));
+            assert!(target.bookmarks.is_some() && target.host_dialog.is_none());
+            assert!(target.focus.is_focused(window));
         })
         .unwrap();
-    // Never submit the address or interact with any bookmarks in the new tab.
-    press(handle, cx, "escape").await;
-    handle
-        .update(cx, |ws, _, cx| {
-            assert!(ws.tabs[1].current().read(cx).host_dialog.is_none());
-        })
-        .unwrap();
+    enter(handle, cx, "bookmark-ready");
+    wait(
+        handle,
+        cx,
+        |tem| visible(tem).contains("bookmark-ready"),
+        "automatic shell echo",
+    )
+    .await;
     press(handle, cx, "ctrl-shift-w").await;
+    stopped.recv().await.expect("bookmark connection leaked");
+    cx.update(|cx| vault::activate(None, cx));
     press(handle, cx, "ctrl-shift-b").await;
     handle
         .update(cx, |ws, window, cx| {
             assert_eq!((ws.active, ws.tabs.len()), (0, 1));
             let source = ws.tabs[0].current().read(cx);
             assert!(source.bookmarks.is_none() && source.focus.is_focused(window));
+            assert!(!visible(source).contains("bookmark-ready"));
         })
         .unwrap();
     enter(handle, cx, "after-bookmarks");
@@ -109,6 +131,9 @@ async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp) {
         "original SSH shell after closing the bookmark tab",
     )
     .await;
+    println!(
+        "Trusted bookmark opened an interactive SSH tab without a prompt (private key: {use_key})"
+    );
 }
 
 pub(crate) async fn exercise(cx: &mut AsyncApp) {
@@ -160,7 +185,8 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
         )
         .await;
         if index == 0 {
-            bookmark_tab(handle, cx).await;
+            bookmark_tab(handle, cx, false).await;
+            bookmark_tab(handle, cx, true).await;
         } else {
             handle
                 .update(cx, |ws, w, cx| {

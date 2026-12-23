@@ -4,19 +4,16 @@ use backup::Action;
 use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, WindowHandle};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
-pub(crate) fn open_panel(tem: &mut Tem, root: &Path, w: &mut Window, cx: &mut Context<Tem>) {
+pub(crate) fn open_panel(
+    tem: &mut Tem,
+    root: &Path,
+    bookmark: Bookmark,
+    w: &mut Window,
+    cx: &mut Context<Tem>,
+) {
     let mut book = Book::open(root.join("bookmarks.json")).unwrap();
-    book.save(
-        None,
-        Bookmark {
-            group: "研发/测试".into(),
-            name: "QA".into(),
-            address: "qa.example.org:2222".into(),
-            username: "tester".into(),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    book.save(None, bookmark).unwrap();
+    tem.bookmark_test_root = Some(root.to_owned());
     tem.bookmarks = Some(BookmarkDialog::open(Ok(book), w, cx));
     cx.notify();
 }
@@ -154,6 +151,7 @@ pub(crate) async fn select_saved_host(
     let open = |cx: &mut AsyncApp, dir: &Path| {
         handle
             .update(cx, |tem, w, cx| {
+                tem.bookmark_test_root = Some(dir.to_owned());
                 let dialog = BookmarkDialog::open(Book::open(dir.join("bookmarks.json")), w, cx);
                 tem.bookmarks = Some(dialog.clone());
                 cx.notify();

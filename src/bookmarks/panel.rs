@@ -127,9 +127,15 @@ impl BookmarkDialog {
         match row {
             Row::Host(i) => {
                 actions = actions
+                    .child(action(tr("在新标签中连接", "Connect in New Tab")).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            this.activate(row, LoginMode::Automatic, w, cx)
+                        }),
+                    ))
                     .child(
-                        action(tr("在新标签中连接", "Connect in New Tab"))
-                            .on_click(cx.listener(move |this, _, w, cx| this.activate(row, w, cx))),
+                        action(tr("手动登录…", "Log In Manually…")).on_click(cx.listener(
+                            move |this, _, w, cx| this.activate(row, LoginMode::Manual, w, cx),
+                        )),
                     )
                     .child(
                         action(tr("复制书签…", "Duplicate…"))
@@ -218,7 +224,9 @@ impl BookmarkDialog {
             .tooltip(move |_, cx| cx.new(|_| Hint(tooltip.clone())).into())
             .on_click(move |event, w, cx| {
                 if event.click_count() == 1 {
-                    let _ = action.update(cx, |this, cx| this.activate(row, w, cx));
+                    let _ = action.update(cx, |this, cx| {
+                        this.activate(row, LoginMode::Automatic, w, cx)
+                    });
                 }
             });
         line = match row {

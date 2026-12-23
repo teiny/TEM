@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::{
     Tem,
+    bookmarks::LoginMode,
     frame::{ACCENT, BORDER, CHROME},
     i18n::tr,
     ssh::{Endpoint, Failure, HostStore, Jump, Probe, Prompt, Verified},
@@ -39,6 +40,7 @@ enum State {
     Confirm(Prompt),
     Done(Result<Verified, Failure>),
     Login,
+    ReadingCredential,
     Authenticating,
 }
 
@@ -53,6 +55,7 @@ pub(crate) struct HostDialog {
     login: LoginForm,
     route: Route,
     bookmarked: bool,
+    automatic: bool,
     directory: String,
     reconnect: bool,
     task: Option<Task<()>>,
@@ -62,6 +65,7 @@ impl Tem {
     pub(crate) fn connect_bookmark(
         &mut self,
         bookmark: crate::bookmarks::Bookmark,
+        mode: LoginMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -71,7 +75,15 @@ impl Tem {
         self.open_host_dialog(window, cx);
         if let Some(dialog) = &self.host_dialog {
             dialog.update(cx, |dialog, cx| {
+                #[cfg(all(test, windows))]
+                {
+                    dialog.store = self
+                        .bookmark_test_root
+                        .as_ref()
+                        .map(|root| HostStore::new(root.join("host-keys")));
+                }
                 dialog.bookmarked = true;
+                dialog.automatic = mode == LoginMode::Automatic;
                 dialog.directory = bookmark.directory;
                 let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
                 if let Some(jump) = bookmark.jump {
@@ -85,8 +97,7 @@ impl Tem {
                     dialog.address = bookmark.address;
                     dialog.login = destination;
                 }
-                dialog.selection = dialog.address.len()..dialog.address.len();
-                cx.notify();
+                dialog.start(cx);
             });
         }
     }
@@ -131,6 +142,7 @@ impl Tem {
                 login,
                 route,
                 bookmarked: target.is_some_and(|t| t.bookmarked),
+                automatic: false,
                 directory: target.map(|t| t.directory.clone()).unwrap_or_default(),
                 reconnect: target.is_some(),
                 task: None,
@@ -221,8 +233,13 @@ impl HostDialog {
                         .recv()
                         .await
                         .unwrap_or(Err(Failure::Connection));
-                    let _ = view.update(cx, |this, cx| {
-                        this.state = State::Done(status);
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        if status.is_ok() && this.bookmarked && !this.reconnect {
+                            this.bookmark_login(cx);
+                            window.notify_text_input_changed(&this.focus);
+                        } else {
+                            this.state = State::Done(status);
+                        }
                         cx.notify();
                     });
                 }));
@@ -627,12 +644,16 @@ impl Render for HostDialog {
                     tr("SSH 登录", "SSH Login")
                 }
             }
-            State::Authenticating => {
+            State::ReadingCredential | State::Authenticating => {
                 actions = actions.child(
                     button(tr("取消", "Cancel"), false)
                         .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                 );
-                tr("正在核对主机并登录…", "Verifying host and logging in…")
+                if matches!(self.state, State::ReadingCredential) {
+                    tr("正在读取登录凭据…", "Reading login credential…")
+                } else {
+                    tr("正在核对主机并登录…", "Verifying host and logging in…")
+                }
             }
             State::Done(status) => {
                 let message = match status {
@@ -692,6 +713,7 @@ impl Render for HostDialog {
                 actions = actions
                     .child(button(tr("返回", "Back"), false).on_click(cx.listener(
                         |this, _, _, cx| {
+                            this.automatic = false;
                             this.state = State::Input;
                             this.selection = 0..this.address.len();
                             cx.notify();

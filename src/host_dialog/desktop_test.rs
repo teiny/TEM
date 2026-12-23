@@ -83,22 +83,15 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         }
         panic!("SSH dialog did not reach the expected state");
     };
-    dialog.update(cx, |dialog, _| {
-        assert_eq!(dialog.address, address);
-        dialog.store = Some(HostStore::new(dir.path().to_owned()));
-    });
-    press(cx, "enter");
+    dialog.update(cx, |dialog, _| assert_eq!(dialog.address, address));
+    // Selecting a bookmark already started the probe. Only the new host's
+    // fingerprint requires explicit approval.
     wait_for(cx, |state| matches!(state, State::Confirm(_))).await;
     press(cx, "enter");
     dialog.update(cx, |view, _| {
         assert!(matches!(view.state, State::Confirm(_)))
     });
     press(cx, "ctrl-enter");
-    wait_for(cx, |state| {
-        matches!(state, State::Done(Ok(Verified::Saved)))
-    })
-    .await;
-    press(cx, "enter");
     wait_for(cx, |state| matches!(state, State::Login)).await;
     // The saved username is already in place and the password must still be empty.
     let slot = dialog.update(cx, |view, cx| {
@@ -259,6 +252,7 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
                     && !page.contains("stale-input")
             );
             tem.return_local(w, cx);
+            tem.bookmark_test_root = None;
             assert!(!visible(tem).contains("stale-input"));
             w.resize(gpui::size(px(960.), px(600.)));
         })
@@ -296,10 +290,79 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         })
         .unwrap();
     println!("SSH dialog input, explicit consent and focus restoration OK");
-    jump_login(handle, cx).await;
+    jump_login(handle, cx, false).await;
+    jump_login(handle, cx, true).await;
+    rejected_bookmark(handle, cx, LoginMode::Automatic).await;
+    rejected_bookmark(handle, cx, LoginMode::Manual).await;
 }
 
-async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
+async fn rejected_bookmark(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: LoginMode) {
+    use crate::bookmarks::vault::Scope;
+    use crate::ssh::auth_tests::tabs;
+    let host = tabs::saved_host(false).await;
+    let vault = host.vault.unwrap();
+    let b = host.bookmark;
+    let slot = Scope::Direct.slot(&b.address, &b.username, None).unwrap();
+    let expired = "expired test credential";
+    vault.set(&slot, &b.username, expired).unwrap();
+    let dialog = handle
+        .update(cx, |tem, w, cx| {
+            tem.bookmark_test_root = Some(host.dir.path().to_owned());
+            vault::activate(Some(vault), cx);
+            tem.connect_bookmark(b, mode, w, cx);
+            tem.host_dialog.clone().unwrap()
+        })
+        .unwrap();
+    if mode == LoginMode::Manual {
+        for _ in 0..80 {
+            cx.background_executor()
+                .timer(Duration::from_millis(50))
+                .await;
+            if dialog.update(cx, |d, _| d.credential_ready("")) {
+                break;
+            }
+        }
+        dialog.update(cx, |d, cx| {
+            assert!(d.credential_ready(""));
+            d.login.edit(None, expired);
+            d.submit_login(cx);
+        });
+    }
+    // The isolated server closes after one authentication attempt.
+    host.stopped
+        .recv()
+        .await
+        .expect("expected one failed login");
+    for _ in 0..80 {
+        cx.background_executor()
+            .timer(Duration::from_millis(50))
+            .await;
+        if dialog.update(cx, |d, _| matches!(d.state, State::Login)) {
+            break;
+        }
+    }
+    handle
+        .update(cx, |tem, _, cx| {
+            assert!(tem.remote.is_none());
+            assert!(vault::active(cx).unwrap().get(&slot).unwrap().is_some());
+            tem.bookmark_test_root = None;
+            vault::activate(None, cx);
+        })
+        .unwrap();
+    AnyWindowHandle::from(handle)
+        .update(cx, |_, w, cx| {
+            dialog.update(cx, |d, cx| {
+                assert!(matches!(d.state, State::Login));
+                assert!(d.login.text_for_range(0..1).is_none());
+                d.close(w, cx);
+            });
+        })
+        .unwrap();
+    println!("Rejected password returned to manual login without another attempt");
+}
+
+async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bool) {
+    use crate::bookmarks::{Bookmark, JumpBookmark, LoginMode, vault::Scope};
     use crate::ssh::auth_tests::routing::{TARGET, desktop_jump};
     let press = |cx: &mut AsyncApp, key: &'static str| {
         AnyWindowHandle::from(handle)
@@ -312,33 +375,58 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let frame = || executor.timer(Duration::from_millis(70));
     let dir = tempfile::tempdir().unwrap();
     let server = desktop_jump();
-    // Opening a saved route starts at the jump, with an independent target form.
-    handle
-        .update(cx, |tem, w, cx| {
-            let bookmark = crate::bookmarks::Bookmark {
-                name: "jump".into(),
-                address: TARGET.into(),
-                username: "destination".into(),
-                directory: "/srv".into(),
-                jump: Some(crate::bookmarks::JumpBookmark {
-                    address: server.address.clone(),
-                    username: "jump-user".into(),
-                    key_path: None,
-                }),
-                ..Default::default()
-            };
-            tem.connect_bookmark(bookmark, w, cx);
-            let dialog = tem.host_dialog.as_ref().unwrap().read(cx);
-            assert!(
-                dialog.bookmarked && dialog.address == server.address && dialog.directory == "/srv"
-            );
-            assert!(matches!(&dialog.route,Route::Jump{destination,..} if destination==TARGET));
-        })
-        .unwrap();
-    frame().await;
-    press(cx, "escape");
-    frame().await;
-    press(cx, "ctrl-shift-h");
+    if bookmarked {
+        let path = dir.path().join("credentials.temvault");
+        let user = server.username;
+        let hop = server.address.clone();
+        let password = server.password.clone();
+        let target_password = server.target_password.clone();
+        let saved = executor
+            .spawn(async move {
+                let master = Zeroizing::new(format!("{:032x}", rand::random::<u128>()));
+                let saved = CredentialsVault::create(path, &master).unwrap();
+                let jump = Scope::Jump(TARGET, user, None)
+                    .slot(&hop, user, None)
+                    .unwrap();
+                let via = Scope::Via(&hop, user, None)
+                    .slot(TARGET, user, None)
+                    .unwrap();
+                saved.set(&jump, user, &password).unwrap();
+                saved.set(&via, user, &target_password).unwrap();
+                saved
+            })
+            .await;
+        handle
+            .update(cx, |tem, w, cx| {
+                vault::activate(Some(saved), cx);
+                tem.bookmark_test_root = Some(dir.path().to_owned());
+                let bookmark = Bookmark {
+                    name: "jump".into(),
+                    address: TARGET.into(),
+                    username: user.into(),
+                    directory: "/srv".into(),
+                    jump: Some(JumpBookmark {
+                        address: server.address.clone(),
+                        username: user.into(),
+                        key_path: None,
+                    }),
+                    ..Default::default()
+                };
+                tem.connect_bookmark(bookmark, LoginMode::Automatic, w, cx);
+                let dialog = tem.host_dialog.as_ref().unwrap().read(cx);
+                assert!(
+                    dialog.bookmarked
+                        && dialog.address == server.address
+                        && dialog.directory == "/srv"
+                );
+                assert!(
+                    matches!(&dialog.route, Route::Jump{destination,..} if destination == TARGET)
+                );
+            })
+            .unwrap();
+    } else {
+        press(cx, "ctrl-shift-h");
+    }
     frame().await;
     let dialog = handle
         .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
@@ -352,26 +440,34 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         }
         panic!("jump login did not reach expected step");
     };
-    // A target entered before switching routes must not become the jump login.
-    dialog.update(cx, |d, cx| {
-        d.store = Some(HostStore::new(dir.path().to_owned()));
-        d.edit(0..0, TARGET, cx);
-    });
-    press(cx, "ctrl-j");
-    frame().await;
-    dialog.update(cx, |d, cx| {
-        assert!(matches!(d.route, Route::Jump { .. }) && d.address.is_empty());
-        d.edit(0..0, &server.address, cx);
-    });
+    if !bookmarked {
+        // A target entered before switching routes must not become the jump login.
+        dialog.update(cx, |d, cx| {
+            d.store = Some(HostStore::new(dir.path().join("host-keys")));
+            d.edit(0..0, TARGET, cx);
+        });
+        press(cx, "ctrl-j");
+        frame().await;
+        dialog.update(cx, |d, cx| {
+            assert!(matches!(d.route, Route::Jump { .. }) && d.address.is_empty());
+            d.edit(0..0, &server.address, cx);
+        });
+    }
     for (address, secret) in [
         (&*server.address, &server.password),
         (TARGET, &server.target_password),
     ] {
-        wait(cx, |d| matches!(d.state, State::Input)).await;
-        dialog.update(cx, |d, _| assert_eq!(d.address, address));
-        press(cx, "enter");
+        if !bookmarked {
+            wait(cx, |d| matches!(d.state, State::Input)).await;
+            press(cx, "enter");
+        }
         wait(cx, |d| matches!(d.state, State::Confirm(_))).await;
+        dialog.update(cx, |d, _| assert_eq!(d.address, address));
         press(cx, "ctrl-enter");
+        if bookmarked {
+            // Both saved accounts now sign in without another keypress.
+            continue;
+        }
         wait(cx, |d| matches!(d.state, State::Done(Ok(Verified::Saved)))).await;
         press(cx, "enter");
         wait(cx, |d| matches!(d.state, State::Login)).await;
@@ -410,7 +506,14 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
             assert!(matches!(dialog.read(cx).route, Route::Direct));
         })
         .unwrap();
-    crate::ports::desktop_test::exercise(handle, cx).await;
+    if bookmarked {
+        println!(
+            "Saved jump and destination credentials connected with only first-use host checks"
+        );
+        cx.update(|cx| vault::activate(None, cx));
+    } else {
+        crate::ports::desktop_test::exercise(handle, cx).await;
+    }
     press(cx, "ctrl-d");
     for _ in 0..90 {
         frame().await;
@@ -434,7 +537,10 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         .unwrap();
     press(cx, "escape");
     handle
-        .update(cx, |tem, w, cx| tem.return_local(w, cx))
+        .update(cx, |tem, w, cx| {
+            tem.return_local(w, cx);
+            tem.bookmark_test_root = None;
+        })
         .unwrap();
     server
         .stopped
@@ -442,5 +548,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         .await
         .expect("jump worker did not exit");
     dir.close().unwrap();
-    println!("Jump and target verified separately, port stopped, reconnect starts at jump");
+    if !bookmarked {
+        println!("Jump and target verified separately, port stopped, reconnect starts at jump");
+    }
 }

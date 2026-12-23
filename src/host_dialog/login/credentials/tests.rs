@@ -5,6 +5,35 @@ fn form() -> LoginForm {
 }
 
 #[test]
+fn automatic_bookmark_login_requires_the_correct_account_and_method() {
+    let mut password = form();
+    assert!(!password.prepare_bookmark(Weak::new(), None).unwrap());
+    let entry = |username: &str| Some((username.into(), Zeroizing::new(b" pass phrase ".to_vec())));
+    assert!(
+        password
+            .prepare_bookmark(Weak::new(), entry("other"))
+            .is_err()
+    );
+    assert!(password.secret.is_empty());
+    assert!(
+        password
+            .prepare_bookmark(Weak::new(), entry("alice"))
+            .unwrap()
+    );
+    assert!(password.credentials.filled.is_some() && password.credentials.save.is_none());
+    assert!(matches!(password.take_login().unwrap().credentials,
+        Credentials::Password(value) if value.as_str() == " pass phrase "));
+    assert!(password.secret.is_empty());
+    let mut key = LoginForm::prefilled("alice".into(), Some("id".into()));
+    assert!(key.prepare_bookmark(Weak::new(), None).unwrap());
+    assert!(matches!(key.take_login().unwrap().credentials,
+        Credentials::PrivateKey { passphrase, .. } if passphrase.is_empty()));
+    assert!(key.prepare_bookmark(Weak::new(), entry("alice")).unwrap());
+    assert!(matches!(key.take_login().unwrap().credentials,
+        Credentials::PrivateKey { passphrase, .. } if passphrase.as_str() == " pass phrase "));
+}
+
+#[test]
 fn only_an_opted_in_bookmark_can_save_a_nonempty_secret() {
     let mut form = form();
     form.edit(None, "manual");
