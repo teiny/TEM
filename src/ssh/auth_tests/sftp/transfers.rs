@@ -2,12 +2,14 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
-fn batch(direction: Direction, local: &Path, names: &[&str]) -> Batch {
+pub(super) fn batch(direction: Direction, local: &Path, names: &[&str]) -> Batch {
     Batch {
         direction,
         local: local.to_owned(),
         remote: "/".into(),
         names: names.iter().map(|name| name.to_string()).collect(),
+        folders: Vec::new(),
+        parents: Vec::new(),
         verify: None,
     }
 }
@@ -25,7 +27,10 @@ async fn conflict(updates: &Receiver<TransferEvent>) -> Sender<bool> {
 }
 
 // Require a terminal result per file, and the final byte count even for empty files.
-async fn check_results(events: Receiver<TransferEvent>, expected: &[Result<u64, TransferError>]) {
+pub(super) async fn check_results(
+    events: Receiver<TransferEvent>,
+    expected: &[Result<u64, TransferError>],
+) {
     let mut bytes_seen = vec![None; expected.len()];
     let mut committing = vec![false; expected.len()];
     let mut finished = vec![false; expected.len()];
@@ -35,7 +40,9 @@ async fn check_results(events: Receiver<TransferEvent>, expected: &[Result<u64, 
                 assert!(!finished[index] && !committing[index]);
                 committing[index] = true;
             }
-            TransferEvent::Conflict { .. } | TransferEvent::Verifying { .. } => {
+            TransferEvent::Discovered { .. }
+            | TransferEvent::Conflict { .. }
+            | TransferEvent::Verifying { .. } => {
                 panic!("unexpected transfer event {event:?}")
             }
             TransferEvent::Progress {

@@ -90,6 +90,9 @@ pub(super) async fn serve(
     let mut closing = false;
     loop {
         let request = tokio::select! {
+            // Discard an abandoned scan's channel before another listing
+            // gets a chance to reuse it.
+            biased;
             result = active.join_next(), if !active.is_empty() => {
                 if closing || !matches!(result, Some(Ok(true))) { cached = None; }
                 continue;
@@ -238,6 +241,26 @@ async fn list(client: &RawSftpSession, path: String) -> Result<RemoteListing, Fi
         .and_then(|file| file.filename.into_string().ok())
         .filter(|path| path.starts_with('/') && !path.contains(unsafe_char))
         .ok_or(FileError::Other)?;
+    let mut listing = read_directory(client, path).await?;
+    // A large sort must not monopolize the task pumping shell I/O.
+    tokio::task::spawn_blocking(move || {
+        listing.entries.sort_unstable_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        listing
+    })
+    .await
+    .map_err(|_| FileError::Other)
+}
+
+// Recursive transfers walk already checked components without following
+// REALPATH redirects. Interactive browsing still canonicalizes its input.
+pub(super) async fn read_directory(
+    client: &RawSftpSession,
+    path: String,
+) -> Result<RemoteListing, FileError> {
     let handle = match client.opendir(&path).await {
         Ok(dir) => dir.handle,
         Err(Error::Status(status))
@@ -288,30 +311,37 @@ async fn list(client: &RawSftpSession, path: String) -> Result<RemoteListing, Fi
                 return Err(FileError::TooLarge);
             }
             remaining -= bytes;
+            // SFTP v3 permits READDIR to omit the type bits. Only probe
+            // validated single components, and never follow a link to infer it.
+            let mut attrs = file.attrs;
+            if attrs.permissions.unwrap_or(0) & 0o170000 == 0 && transfer::valid_name(&name) {
+                let child = format!("{}/{name}", path.trim_end_matches('/'));
+                match client.lstat(child).await {
+                    Ok(stat) => attrs = stat.attrs,
+                    Err(Error::Status(_)) => {
+                        skipped += 1;
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = client.close(handle).await;
+                        return Err(error.into());
+                    }
+                }
+            }
             entries.push(RemoteEntry {
                 name,
-                directory: file.attrs.is_dir(),
-                regular: file.attrs.is_regular(),
-                symlink: file.attrs.is_symlink(),
-                size: file.attrs.size,
+                directory: attrs.is_dir(),
+                regular: attrs.is_regular(),
+                symlink: attrs.is_symlink(),
+                size: attrs.size,
             });
         }
         tokio::task::yield_now().await;
     }
     client.close(handle).await?;
-    // A large sort must not monopolize the task pumping shell I/O.
-    tokio::task::spawn_blocking(move || {
-        entries.sort_unstable_by(|a, b| {
-            b.directory
-                .cmp(&a.directory)
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        RemoteListing {
-            path,
-            entries,
-            skipped,
-        }
+    Ok(RemoteListing {
+        path,
+        entries,
+        skipped,
     })
-    .await
-    .map_err(|_| FileError::Other)
 }

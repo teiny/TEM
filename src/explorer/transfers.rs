@@ -28,7 +28,9 @@ enum State {
 }
 
 struct Item {
-    name: String,
+    // Always relative to the original selection, with server-style separators.
+    path: String,
+    directory: bool,
     bytes: u64,
     total: Option<u64>,
     state: State,
@@ -42,10 +44,31 @@ enum Recovery {
 }
 
 impl Item {
+    fn queued(path: String, directory: bool, total: Option<u64>) -> Self {
+        Self {
+            path,
+            directory,
+            bytes: 0,
+            total: if directory { None } else { total },
+            state: State::Waiting,
+            digest: None,
+        }
+    }
+
     fn recovery(&self) -> Option<Recovery> {
+        if self.directory {
+            return None;
+        }
         match self.state {
             State::Finished(Err(TransferError::Uncertain)) => self.digest.map(|_| Recovery::Verify),
-            State::Finished(Err(TransferError::Exists | TransferError::Cancelled)) => None,
+            State::Finished(Err(
+                TransferError::Exists
+                | TransferError::Cancelled
+                | TransferError::InvalidName
+                | TransferError::NameCollision
+                | TransferError::Skipped
+                | TransferError::TooLarge,
+            )) => None,
             State::Finished(Err(_)) => Some(Recovery::Retry),
             _ => None,
         }
@@ -60,13 +83,19 @@ struct Route {
 }
 
 impl Route {
-    fn batch(&self, names: Vec<String>, verify: Option<[u8; 32]>) -> Batch {
+    fn batch(&self, items: &[Item]) -> Batch {
         Batch {
             direction: self.direction,
             local: self.local.clone(),
             remote: self.remote.clone(),
-            names,
-            verify,
+            names: items.iter().map(|item| item.path.clone()).collect(),
+            folders: items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| item.directory.then_some(index))
+                .collect(),
+            parents: Vec::new(),
+            verify: None,
         }
     }
 
@@ -74,6 +103,21 @@ impl Route {
         match self.direction {
             Direction::Upload => Location::Remote(self.remote.clone()),
             Direction::Download => Location::Local(self.local.clone()),
+        }
+    }
+
+    fn target(&self, path: &str) -> Location {
+        if path.is_empty() {
+            return self.destination();
+        }
+        match self.direction {
+            Direction::Upload => {
+                Location::Remote(format!("{}/{path}", self.remote.trim_end_matches('/')))
+            }
+            Direction::Download => Location::Local(
+                self.local
+                    .join(path.replace('/', std::path::MAIN_SEPARATOR_STR)),
+            ),
         }
     }
 }
@@ -132,6 +176,11 @@ impl Transfers {
     }
 
     #[cfg(all(test, windows))]
+    pub(super) fn index_of(&self, path: &str) -> Option<usize> {
+        self.items.iter().position(|item| item.path == path)
+    }
+
+    #[cfg(all(test, windows))]
     pub(super) fn result(&self, index: usize) -> Option<Result<(), TransferError>> {
         match self.items.get(index)?.state {
             State::Finished(result) => Some(result),
@@ -163,6 +212,9 @@ impl Transfers {
         if item.recovery() != Some(action) {
             return None;
         }
+        // Retrying a nested file must not rescan its folder or flatten the path.
+        let mut parts = item.path.split('/');
+        let leaf = parts.next_back()?.to_owned();
         match action {
             Recovery::Retry => {
                 item.bytes = 0;
@@ -173,27 +225,44 @@ impl Transfers {
             Recovery::Verify => item.state = State::Verifying,
         }
         self.finished -= 1;
-        Some(route.batch(vec![item.name.clone()], item.digest))
+        Some(Batch {
+            direction: route.direction,
+            local: route.local.clone(),
+            remote: route.remote.clone(),
+            names: vec![leaf],
+            parents: parts.map(str::to_owned).collect(),
+            folders: Vec::new(),
+            verify: item.digest,
+        })
     }
 
     fn apply(&mut self, event: TransferEvent, single: Option<usize>) {
         // A one-file operation always reports index zero on the wire.
-        let index = single.unwrap_or(match &event {
-            TransferEvent::Progress { index, .. }
-            | TransferEvent::Conflict { index, .. }
-            | TransferEvent::Committing { index, .. }
-            | TransferEvent::Verifying { index }
-            | TransferEvent::Finished { index, .. } => *index,
-        });
-        let item = &mut self.items[index];
+        let row = |index| single.unwrap_or(index);
         match event {
-            TransferEvent::Conflict { reply, .. } => {
+            TransferEvent::Discovered {
+                index,
+                path,
+                directory,
+            } => {
+                if single.is_none() && index == self.items.len() {
+                    self.items.push(Item::queued(path, directory, None));
+                }
+            }
+            TransferEvent::Conflict { index, reply } => {
+                let index = row(index);
                 self.conflict = Some((index, reply));
                 self.expanded = true;
                 self.scroll
                     .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
             }
-            TransferEvent::Progress { bytes, total, .. } => {
+            TransferEvent::Progress {
+                index,
+                bytes,
+                total,
+            } => {
+                let index = row(index);
+                let item = &mut self.items[index];
                 if item.state == State::Waiting {
                     self.scroll
                         .scroll_to_item(index, gpui::ScrollStrategy::Nearest);
@@ -202,12 +271,15 @@ impl Transfers {
                 item.total = total.or(item.total);
                 item.state = State::Copying;
             }
-            TransferEvent::Committing { digest, .. } => {
+            TransferEvent::Committing { index, digest } => {
+                let item = &mut self.items[row(index)];
                 item.digest = Some(digest);
                 item.state = State::Committing;
             }
-            TransferEvent::Verifying { .. } => item.state = State::Verifying,
-            TransferEvent::Finished { mut result, .. } => {
+            TransferEvent::Verifying { index } => self.items[row(index)].state = State::Verifying,
+            TransferEvent::Finished { index, mut result } => {
+                let index = row(index);
+                let item = &mut self.items[index];
                 // A failed read-only check says nothing about the original commit.
                 if item.state == State::Verifying && result.is_err() {
                     result = Err(TransferError::Uncertain);
@@ -253,6 +325,7 @@ impl Transfers {
         single: Option<usize>,
         cx: &mut Context<Tem>,
     ) {
+        let parent = batch.parents.join("/");
         let Ok((events, cancel)) = shell.transfer(batch) else {
             self.stop();
             return;
@@ -279,7 +352,9 @@ impl Transfers {
                     return;
                 }
             }
-            let _ = view.update(cx, |this, cx| this.finish_transfer(previous_successes, cx));
+            let _ = view.update(cx, |this, cx| {
+                this.finish_transfer(previous_successes, &parent, cx)
+            });
         });
         self.pump = Some(Pump {
             _task: task,
@@ -334,13 +409,7 @@ impl Tem {
             .iter()
             .map(|&i| {
                 let entry = &source.entries[i];
-                Item {
-                    name: entry.name.clone(),
-                    total: entry.size,
-                    bytes: 0,
-                    state: State::Waiting,
-                    digest: None,
-                }
+                Item::queued(entry.name.clone(), entry.directory, entry.size)
             })
             .collect();
         let route = Route {
@@ -348,7 +417,7 @@ impl Tem {
             local: local.clone(),
             remote: path.clone(),
         };
-        let batch = route.batch(items.iter().map(|i| i.name.clone()).collect(), None);
+        let batch = route.batch(&items);
         remote.transfers = Transfers {
             items,
             route: Some(Rc::new(route)),
@@ -385,15 +454,16 @@ impl Tem {
         }
     }
 
-    fn finish_transfer(&mut self, previous_successes: usize, cx: &mut Context<Self>) {
+    fn finish_transfer(&mut self, previous_successes: usize, parent: &str, cx: &mut Context<Self>) {
         let Some(remote) = &mut self.remote else {
             return;
         };
         let active = remote.active();
         let queue = &mut remote.transfers;
         queue.stop();
-        // Do not navigate the user back if they browsed elsewhere mid-copy.
-        let destination = queue.route.as_ref().map(|route| route.destination());
+        // A nested retry updates its containing folder if it is still visible.
+        // Never navigate back after the user browsed elsewhere mid-copy.
+        let destination = queue.route.as_ref().map(|route| route.target(parent));
         let target = match &destination {
             Some(Location::Local(_)) if destination == self.local_files.path => Some(Side::Local),
             Some(Location::Remote(_)) if destination == remote.files.path && active => {
@@ -602,6 +672,40 @@ fn button(label: &'static str, hint: &'static str, primary: bool) -> Stateful<Di
 }
 
 impl Item {
+    fn tooltip(&self, route: &Route) -> String {
+        let mut text = route.target(&self.path).label();
+        let hint = match self.state {
+            State::Finished(Err(TransferError::NameCollision)) => Some(tr(
+                "本地已有拼写不同但指向同一位置的名称，请检查大小写或更换目标目录。",
+                "A different local name resolves to this path. Check its case or choose another destination.",
+            )),
+            State::Finished(Err(TransferError::NotDirectory)) => Some(tr(
+                "路径中的目录缺失，或对应位置是文件或链接。",
+                "A folder in the path is missing or has been replaced by a file or link.",
+            )),
+            State::Finished(Err(TransferError::Skipped)) => Some(tr(
+                "已跳过链接或特殊文件，不会跟随链接。",
+                "Link or special file skipped. Links are never followed.",
+            )),
+            State::Finished(Ok(())) if self.directory => Some(tr(
+                "目标文件夹已就绪。请查看各文件的传输结果。",
+                "Destination folder ready. Check individual files for transfer results.",
+            )),
+            _ => None,
+        };
+        if let Some(hint) = hint {
+            text.push('\n');
+            text.push_str(hint);
+        }
+        if self.directory && matches!(self.state, State::Finished(Err(_))) {
+            text.push_str(tr(
+                "\n如需重试，请重新选择该文件夹。",
+                "\nTo retry, select the folder again.",
+            ));
+        }
+        text
+    }
+
     fn row(
         &self,
         index: usize,
@@ -635,6 +739,9 @@ impl Item {
                 ),
                 0x75beff,
             ),
+            State::Finished(Ok(())) if self.directory => {
+                (tr("目录就绪", "Folder ready").into(), 0x73c991)
+            }
             State::Finished(Ok(())) => (tr("已完成", "Done").into(), 0x73c991),
             State::Finished(Err(error)) => (message(error).into(), 0xe7b777),
         };
@@ -644,10 +751,12 @@ impl Item {
             progress.unwrap_or_default()
         };
         let route = queue.route.as_ref().unwrap().clone();
-        let name = match route.direction {
-            Direction::Upload => format!("{}/{}", route.remote.trim_end_matches('/'), self.name),
-            Direction::Download => route.local.join(&self.name).to_string_lossy().into_owned(),
-        };
+        let hint = self.tooltip(&route);
+        let measure = !self.directory
+            && !matches!(
+                self.state,
+                State::Finished(Err(TransferError::Skipped | TransferError::InvalidName))
+            );
         let bytes = match (self.state, self.total) {
             (State::Waiting, Some(total)) => size_label(total),
             (State::Waiting, None) => String::new(),
@@ -666,9 +775,14 @@ impl Item {
             .items_center()
             .when(conflict.is_some(), |d| d.bg(rgb(0x37332b)))
             .when(conflict.is_none(), |d| d.hover(|s| s.bg(rgb(0x292929))))
-            .tooltip(move |_, cx| cx.new(|_| Hint(name.clone())).into())
+            .tooltip(move |_, cx| cx.new(|_| Hint(hint.clone())).into())
             .when(!compact || !has_action, |d| {
-                d.child(icon(Icon::File, 15., 0x9cdcfe))
+                let (kind, color) = if self.directory {
+                    (Icon::Folder, 0xe8b66a)
+                } else {
+                    (Icon::File, 0x9cdcfe)
+                };
+                d.child(icon(kind, 15., color))
             })
             .child(
                 div()
@@ -676,12 +790,12 @@ impl Item {
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(self.name.clone()),
+                    .child(self.path.clone()),
             )
-            .when(!has_action || !compact, |d| {
+            .when(measure && (!has_action || !compact), |d| {
                 d.child(div().flex_none().text_color(rgb(0xaaaaaa)).child(bytes))
             })
-            .when(!has_action, |d| {
+            .when(measure && !has_action, |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -772,7 +886,11 @@ fn message(error: TransferError) -> &'static str {
         TransferError::Exists => tr("已跳过", "Skipped"),
         TransferError::Changed => tr("目标已变", "Target changed"),
         TransferError::Unsupported => tr("不支持原子覆盖", "Atomic overwrite unavailable"),
-        TransferError::InvalidName => tr("文件名无效", "Invalid name"),
+        TransferError::InvalidName => tr("名称无效", "Invalid name"),
+        TransferError::NameCollision => tr("名称冲突", "Name conflict"),
+        TransferError::NotDirectory => tr("路径非目录", "Not a folder"),
+        TransferError::TooLarge => tr("超出递归限制", "Folder limit reached"),
+        TransferError::Skipped => tr("跳过链接或特殊项", "Link or special item skipped"),
         TransferError::NotFile => tr("非普通文件", "Not a regular file"),
         TransferError::PermissionDenied => tr("权限不足", "Access denied"),
         TransferError::Disconnected => tr("已断开", "Disconnected"),

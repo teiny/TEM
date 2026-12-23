@@ -1,4 +1,5 @@
 //! An in-memory filesystem shared by the SFTP channels of one SSH connection.
+mod folders;
 mod transfers;
 
 use super::*;
@@ -10,7 +11,7 @@ use russh_sftp::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Mutex,
 };
 
@@ -36,7 +37,8 @@ impl Service {
             unreachable!("SFTP request should have been rejected")
         };
         let tree = Tree {
-            page: 0,
+            cursors: HashMap::new(),
+            nodes: state.nodes.clone(),
             pause: state.pause.take(),
             write_pause: state.write_pause.take(),
             read_pause: state.read_pause.take(),
@@ -55,8 +57,34 @@ enum Rename {
     LostReplyAndChanged,
 }
 
+struct Nodes {
+    directories: BTreeSet<String>,
+    links: BTreeSet<String>,
+    failed_once: BTreeSet<String>,
+}
+
+impl Nodes {
+    fn writable(&self, path: &str) -> bool {
+        let Some((parent, name)) = path.rsplit_once('/') else {
+            return false;
+        };
+        let parent = if parent.is_empty() { "/" } else { parent };
+        !matches!(name, "" | "." | "..")
+            && parent != "/受限"
+            && self.directories.contains(parent)
+            && !self.directories.contains(path)
+            && !self.links.contains(path)
+    }
+
+    // Per-path faults survive reopening the file channel, but never a new SSH fixture.
+    fn deny_once(&mut self, path: &str, leaf: &str) -> bool {
+        path.rsplit('/').next() == Some(leaf) && self.failed_once.insert(path.to_owned())
+    }
+}
+
 pub(super) struct Tree {
-    page: usize,
+    cursors: HashMap<String, std::vec::IntoIter<File>>,
+    nodes: Arc<Mutex<Nodes>>,
     pause: Option<Pause>,
     write_pause: Option<Pause>,
     read_pause: Option<Pause>,
@@ -71,7 +99,12 @@ impl Tree {
             ("/中文 目录/测试 文件.txt".into(), vec![b'x'; 42]),
         ]);
         Self {
-            page: 0,
+            cursors: HashMap::new(),
+            nodes: Arc::new(Mutex::new(Nodes {
+                directories: BTreeSet::from(["/".into(), "/中文 目录".into(), "/受限".into()]),
+                links: BTreeSet::from(["/shortcut".into()]),
+                failed_once: BTreeSet::new(),
+            })),
             pause: None,
             write_pause: None,
             read_pause: None,
@@ -87,8 +120,12 @@ impl Tree {
         to: SftpString,
         replace: bool,
     ) -> Result<Status, StatusCode> {
-        let mut files = self.files.lock().unwrap();
         let name = to.into_string().unwrap();
+        let mut nodes = self.nodes.lock().unwrap();
+        if !nodes.writable(&name) || nodes.deny_once(&name, "retry-upload.bin") {
+            return Err(StatusCode::PermissionDenied);
+        }
+        let mut files = self.files.lock().unwrap();
         if !replace && files.contains_key(&name) {
             return Err(StatusCode::Failure);
         }
@@ -148,10 +185,12 @@ impl russh_sftp::server::Handler for Tree {
     }
 
     async fn realpath(&mut self, id: u32, path: SftpString) -> Result<Name, StatusCode> {
-        let path = match path.to_str().unwrap() {
-            "." | "/中文 目录/.." => "/",
-            path => path,
+        let path = path.to_str().unwrap();
+        let path = match path.strip_suffix("/..") {
+            Some(parent) => parent.rsplit_once('/').map_or("/", |(base, _)| base),
+            None => path,
         };
+        let path = if matches!(path, "" | ".") { "/" } else { path };
         Ok(Name {
             id,
             files: vec![File::dummy(path)],
@@ -160,10 +199,11 @@ impl russh_sftp::server::Handler for Tree {
 
     async fn stat(&mut self, id: u32, path: SftpString) -> Result<Attrs, StatusCode> {
         let path = path.to_str().unwrap();
+        let nodes = self.nodes.lock().unwrap();
         let files = self.files.lock().unwrap();
         let attrs = match path {
-            "/" | "/中文 目录" | "/受限" => file(path, 0o040755, 0),
-            "/shortcut" => file(path, 0o120777, 11),
+            _ if nodes.directories.contains(path) => file(path, 0o040755, 0),
+            _ if nodes.links.contains(path) => file(path, 0o120777, 11),
             _ => file(
                 path,
                 0o100644,
@@ -179,6 +219,12 @@ impl russh_sftp::server::Handler for Tree {
     }
 
     async fn fstat(&mut self, id: u32, handle: SftpHandle) -> Result<Attrs, StatusCode> {
+        if self.cursors.contains_key(handle_path(&handle)) {
+            return Ok(Attrs {
+                id,
+                attrs: file(".", 0o040755, 0).attrs,
+            });
+        }
         self.stat(id, handle.as_bytes().into()).await
     }
 
@@ -190,11 +236,11 @@ impl russh_sftp::server::Handler for Tree {
         _: FileAttributes,
     ) -> Result<Handle, StatusCode> {
         let name = path.to_str().unwrap();
+        let mut nodes = self.nodes.lock().unwrap();
         let mut files = self.files.lock().unwrap();
         if flags.contains(OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE) {
-            match name.rsplit_once('/') {
-                Some(("" | "/中文 目录", _)) => {}
-                _ => return Err(StatusCode::PermissionDenied),
+            if !nodes.writable(name) {
+                return Err(StatusCode::PermissionDenied);
             }
             if files.contains_key(name) {
                 return Err(StatusCode::Failure);
@@ -202,6 +248,8 @@ impl russh_sftp::server::Handler for Tree {
             files.insert(name.to_owned(), Vec::new());
         } else if !flags.contains(OpenFlags::READ) || !files.contains_key(name) {
             return Err(StatusCode::NoSuchFile);
+        } else if nodes.deny_once(name, "retry-download.bin") {
+            return Err(StatusCode::PermissionDenied);
         }
         Ok(Handle {
             id,
@@ -297,17 +345,76 @@ impl russh_sftp::server::Handler for Tree {
         Ok(ok(id))
     }
 
-    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
-        match path.to_str().unwrap() {
-            "/" | "/中文 目录" => {}
-            "/受限" => return Err(StatusCode::PermissionDenied),
-            "/read me.txt" => return Err(StatusCode::Failure),
-            _ => return Err(StatusCode::NoSuchFile),
+    async fn mkdir(
+        &mut self,
+        id: u32,
+        path: SftpString,
+        _: FileAttributes,
+    ) -> Result<Status, StatusCode> {
+        let path = path.into_string().unwrap();
+        let mut nodes = self.nodes.lock().unwrap();
+        if !nodes.writable(&path) || self.files.lock().unwrap().contains_key(&path) {
+            return Err(StatusCode::Failure);
         }
-        self.page = 0;
+        nodes.directories.insert(path);
+        Ok(ok(id))
+    }
+
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, StatusCode> {
+        let path = path.to_str().unwrap();
+        let nodes = self.nodes.lock().unwrap();
+        let files = self.files.lock().unwrap();
+        if path == "/受限" {
+            return Err(StatusCode::PermissionDenied);
+        }
+        if files.contains_key(path) {
+            return Err(StatusCode::Failure);
+        }
+        if !nodes.directories.contains(path) {
+            return Err(StatusCode::NoSuchFile);
+        }
+
+        // Each OPENDIR gets an independent snapshot, even when the browser and
+        // transfer are paging through the same directory on the same channel.
+        let mut entries = vec![File::dummy("."), File::dummy("..")];
+        let mut add = |key: &str, mode, size| {
+            let (parent, name) = key.rsplit_once('/').unwrap();
+            if !name.is_empty() && parent == path.trim_end_matches('/') {
+                let mut entry = file(name, mode, size);
+                if name == "no-mode" {
+                    // READDIR omits the directory mode and reports only permission
+                    // bits for regular files. LSTAT still returns the true type.
+                    entry.longname.clear();
+                    entry.attrs.permissions = if entry.attrs.is_dir() {
+                        None
+                    } else {
+                        Some(mode & 0o777)
+                    };
+                }
+                entries.push(entry);
+            }
+        };
+        for key in &nodes.directories {
+            add(key, 0o040755, 0);
+        }
+        for key in &nodes.links {
+            add(key, 0o120777, 11);
+        }
+        for (key, data) in files.iter() {
+            add(key, 0o100644, data.len() as u64);
+        }
+        if path == "/" {
+            entries.extend([
+                File::dummy("a/b"),
+                File::dummy("bad\nname"),
+                File::dummy(b"invalid-\xff"),
+            ]);
+        }
+        let handle = format!("directory-{id}");
+        self.cursors.insert(handle.clone(), entries.into_iter());
         Ok(Handle {
             id,
-            handle: path.into(),
+            handle: handle.into(),
         })
     }
 
@@ -316,36 +423,19 @@ impl russh_sftp::server::Handler for Tree {
             started.send(()).unwrap();
             resume.await.unwrap();
         }
-        self.page += 1;
-        let path = handle_path(&handle);
-        let mut files = match (path, self.page) {
-            ("/", 1) => vec![
-                File::dummy("."),
-                File::dummy(".."),
-                file("受限", 0o040000, 0),
-            ],
-            ("/", 2) => vec![
-                file("shortcut", 0o120777, 11),
-                file("中文 目录", 0o040755, 0),
-                File::dummy("a/b"),
-                File::dummy("bad\nname"),
-                File::dummy(b"invalid-\xff"),
-            ],
-            ("/中文 目录", 1) => vec![],
-            _ => return Err(StatusCode::Eof),
-        };
-        if self.page == 1 {
-            for (key, data) in self.files.lock().unwrap().iter() {
-                let (parent, name) = key.rsplit_once('/').unwrap();
-                if parent == path.trim_end_matches('/') {
-                    files.push(file(name, 0o100644, data.len() as u64));
-                }
-            }
+        let cursor = self
+            .cursors
+            .get_mut(handle_path(&handle))
+            .ok_or(StatusCode::Failure)?;
+        let files: Vec<_> = cursor.take(3).collect();
+        if files.is_empty() {
+            return Err(StatusCode::Eof);
         }
         Ok(Name { id, files })
     }
 
-    async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, StatusCode> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, StatusCode> {
+        self.cursors.remove(handle_path(&handle));
         Ok(ok(id))
     }
 }

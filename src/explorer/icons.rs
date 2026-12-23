@@ -14,6 +14,7 @@ pub(crate) enum Icon {
     Maximize,
     Restore,
     Folder,
+    Check,
     File,
     Link,
     Up,
@@ -79,6 +80,7 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                     line(9, 9, &[(9, 5), (19, 5), (19, 15), (15, 15)]);
                 }
                 Icon::Folder => line(2, 4, &[(9, 4), (12, 7), (22, 7), (22, 20), (2, 20), (2, 4)]),
+                Icon::Check => line(3, 12, &[(9, 18), (21, 6)]),
                 Icon::File => {
                     line(5, 2, &[(14, 2), (19, 7), (19, 22), (5, 22), (5, 2)]);
                     line(14, 2, &[(14, 7), (19, 7)]);

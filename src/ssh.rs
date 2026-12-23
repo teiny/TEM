@@ -29,7 +29,7 @@ pub(crate) use forward::{Forward, ForwardError, ForwardEvent};
 pub(crate) use jump::Jump;
 pub(crate) use shell::{RemoteShell, ShellEnd, ShellEvent};
 pub(crate) use store::HostStore;
-pub(crate) use transfer::{Batch, Direction, TransferError, TransferEvent};
+pub(crate) use transfer::{Batch, Direction, TransferError, TransferEvent, valid_name};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Endpoint {

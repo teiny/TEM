@@ -106,13 +106,13 @@ fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>)
         )
     } else if cfg!(target_os = "macos") {
         tr(
-            "请选择普通文件，按住 ⌘ 或 Shift 可多选",
-            "Select regular files. Hold ⌘ or Shift to select more",
+            "选择文件或勾选文件夹，按住 ⌘ 或 Shift 可多选",
+            "Select files or check folders. Hold ⌘ or Shift to select more",
         )
     } else {
         tr(
-            "请选择普通文件，按住 Ctrl 或 Shift 可多选",
-            "Select regular files. Hold Ctrl or Shift to select more",
+            "选择文件或勾选文件夹，按住 Ctrl 或 Shift 可多选",
+            "Select files or check folders. Hold Ctrl or Shift to select more",
         )
     };
     let color = if enabled { 0xffffff } else { MUTED };
@@ -172,6 +172,39 @@ pub(super) fn size_label(bytes: u64) -> String {
     format!("{size:.1} {unit}")
 }
 
+fn folder_checkbox(selected: bool) -> Stateful<Div> {
+    let hint = if selected {
+        tr("取消选择此文件夹", "Deselect this folder")
+    } else {
+        tr(
+            "选择此文件夹及其内容",
+            "Select this folder and its contents",
+        )
+    };
+    div()
+        .id("select-folder")
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .hover(|s| s.bg(rgb(0x454545)))
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_owned())).into())
+        .child(
+            div()
+                .size(px(15.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(rgb(if selected { ACCENT } else { MUTED }))
+                .bg(rgb(if selected { ACCENT } else { 0x252526 }))
+                .when(selected, |d| d.child(icon(Icon::Check, 13., 0xffffff))),
+        )
+}
+
 fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
     let entries = pane.entries.clone();
     let selected = pane.selected.clone();
@@ -187,39 +220,26 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                 } else {
                     (Icon::File, 0x9cdcfe)
                 };
-                let view = view.clone();
                 let active = selected.contains(&index);
                 let available = entry.directory || entry.symlink || entry.transferable;
-                let label = if available {
+                let label = if entry.transferable {
                     entry.name.clone()
                 } else {
                     format!(
                         "{} · {}",
                         entry.name,
-                        tr(
-                            "仅支持 UTF-8 名称的普通文件",
-                            "Only regular files with UTF-8 names can be transferred"
-                        )
+                        tr("此项不支持传输", "This item can’t be transferred")
                     )
                 };
-                let listing = entries.clone();
-                div()
-                    .id(("file", index))
-                    .h(px(24.))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .pl(px(18.))
-                    .pr_3()
-                    .gap_2()
-                    .when(available, |d| d.cursor_pointer())
-                    .when(!available, |d| d.opacity(0.6))
-                    .when(active, |d| d.bg(rgb(0x37373d)))
-                    .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
-                    .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
-                    .on_click(move |event, _, cx| {
+                let click = |checkbox: bool| {
+                    let view = view.clone();
+                    let listing = entries.clone();
+                    move |event: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                        if checkbox {
+                            cx.stop_propagation();
+                        }
                         let modifiers = event.modifiers();
-                        let additive = modifiers.secondary(cx);
+                        let additive = modifiers.secondary(cx) || (checkbox && !modifiers.shift);
                         let _ = view.update(cx, |tem, cx| {
                             let Some(pane) = tem.pane_mut(side) else {
                                 return;
@@ -235,7 +255,23 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                                 tem.activate_entry(side, index, cx);
                             }
                         });
-                    })
+                    }
+                };
+                div()
+                    .id(("file", index))
+                    .h(px(24.))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .pl(px(18.))
+                    .pr_3()
+                    .gap_2()
+                    .when(available, |d| d.cursor_pointer())
+                    .when(!available, |d| d.opacity(0.6))
+                    .when(active, |d| d.bg(rgb(0x37373d)))
+                    .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
+                    .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
+                    .on_click(click(false))
                     .child(icon(kind, 16., color))
                     .child(
                         div()
@@ -245,6 +281,9 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                             .text_ellipsis_middle()
                             .child(entry.name.clone()),
                     )
+                    .when(entry.directory && entry.transferable, |d| {
+                        d.child(folder_checkbox(active).on_click(click(true)))
+                    })
                     .when_some(
                         entry.size.filter(|_| !entry.directory && !entry.symlink),
                         |d, size| {

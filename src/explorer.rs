@@ -16,7 +16,7 @@ use gpui::{Context, PathPromptOptions, Task, Window};
 use crate::{
     Tem,
     i18n::tr,
-    ssh::{FileError, RemoteListing},
+    ssh::{FileError, RemoteListing, valid_name},
 };
 
 pub(crate) use icons::{Icon, icon};
@@ -83,17 +83,28 @@ fn local_directory(path: PathBuf) -> io::Result<Directory> {
         let directory = kind.is_dir();
         let symlink = kind.is_symlink();
         let name = file.file_name();
+        let metadata = if kind.is_file() || cfg!(windows) {
+            file.metadata().ok()
+        } else {
+            None
+        };
+        // A lossy display label might identify a different local file or folder.
+        let transferable =
+            (directory || kind.is_file()) && !symlink && name.to_str().is_some_and(valid_name);
+        #[cfg(windows)]
+        let transferable = transferable
+            && metadata.as_ref().is_some_and(|meta| {
+                use std::os::windows::fs::MetadataExt;
+                // Some reparse points look like ordinary files or folders to FileType.
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            });
         entries.push(Entry {
             name: name.to_string_lossy().into_owned(),
             directory,
             symlink,
-            // A lossy display label might identify a different local file.
-            transferable: kind.is_file() && name.to_str().is_some(),
-            size: if kind.is_file() {
-                file.metadata().ok().map(|m| m.len())
-            } else {
-                None
-            },
+            transferable,
+            size: metadata.filter(|_| kind.is_file()).map(|m| m.len()),
             local_target: (directory || symlink).then(|| file.path()),
         });
     }
@@ -116,11 +127,13 @@ impl From<RemoteListing> for Directory {
             .into_iter()
             .map(|file| Entry {
                 local_target: None,
+                transferable: (file.regular || file.directory)
+                    && !file.symlink
+                    && valid_name(&file.name),
                 name: file.name,
                 directory: file.directory,
                 symlink: file.symlink,
-                transferable: file.regular && !file.directory && !file.symlink,
-                size: file.size,
+                size: file.size.filter(|_| file.regular),
             })
             .collect();
         Self {

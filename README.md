@@ -27,7 +27,7 @@ same window. You can keep typing in the shell while files transfer.
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
-| SFTP transfers | Upload or download a batch of regular files, track progress and cancel remaining transfers. Choose which files to overwrite, verify uncertain results and retry individual failures. |
+| SFTP transfers | Upload or download files and folders together, including nested and empty folders. Track progress by relative path, confirm overwrites, verify results and retry individual files. |
 | Interface language | Switch between English and Simplified Chinese in the status bar. TEM remembers the language on this device. |
 
 Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
@@ -205,20 +205,35 @@ Closing the panel releases the channel after any active batch finishes.
 Reconnecting starts a fresh remote listing. TEM skips invalid UTF-8 names
 and unsafe path components and shows how many were skipped.
 
-## Transfer files over SFTP
+## Transfer files and folders over SFTP
 
 Open both the local and remote directories in the Explorer. Click a file
-to select it. Use Ctrl-click (Cmd-click on macOS) to toggle individual files
-or Shift-click to select a range. Directories and symbolic links are excluded.
+to select it. **Click a folder name** to open it or **check the box on the right**
+to select the entire folder. Ctrl-click (Cmd-click on macOS) toggles individual
+items. Shift-click selects a range. You can select files and folders together.
 
-- Choose **Upload** in the local section to send files to the current remote directory.
-- Choose **Download** in the remote section to save files in the current local directory.
+- Choose **Upload** in the local section to send the selection to the current remote directory.
+- Choose **Download** in the remote section to save the selection in the current local directory.
 
-Each pane processes one batch at a time. The bottom panel shows the destination,
-byte counts and status for each file. Click its heading to collapse it and
+For example, uploading `项目资料` to `/work` puts `项目资料/子目录/data.txt` at
+`/work/项目资料/子目录/data.txt`. TEM creates empty folders and merges existing
+folders, keeping unrelated contents. It asks about each file conflict and
+skips symbolic links and special files. When downloading `Data` and `data` to a
+case-insensitive file system, TEM reports **Name conflict** on the second item
+to keep their contents separate.
+
+Each pane processes one batch at a time. The queue grows as TEM discovers items.
+It shows relative paths, byte counts and status. Hover over a row for the full
+destination path. **Folder ready** means the destination folder exists.
+Check individual file rows for their results. Click the queue heading to collapse it and
 keep using the terminal. Browsing elsewhere does not change the destination.
 Choose **Cancel** to cancel the remaining work.
-Completed files stay in place.
+Completed files and folders already created stay in place.
+
+Recursive transfers support up to 64 folder levels. TEM reports a limit if the
+queue reaches 100,000 entries or exhausts its 32 MiB path tracking budget.
+If a folder fails, check permissions or select smaller subfolders separately.
+If just one file fails, retry that file.
 
 ### Resolve conflicts and recover interrupted transfers
 
@@ -251,6 +266,7 @@ keys, generated credentials and a temporary store. An in-memory SFTP tree
 and an echo shell exercise concurrent directory reads, batch round trips,
 overwrite decisions, cancellation, disconnects, lost replies, permission
 errors and channel restrictions without requiring an external server.
+Folder tests cover round trips with empty folders, Chinese names and individual file retries.
 Loopback tests also exercise jump host login, concurrent TCP clients, rejected channels and port reuse after shutdown.
 
 On a Windows desktop, use the following command to check PowerShell and GPUI.

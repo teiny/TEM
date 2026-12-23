@@ -8,13 +8,7 @@ fn queue() -> Transfers {
             remote: "/remote".into(),
         })),
         items: (0..4)
-            .map(|index| Item {
-                name: index.to_string(),
-                bytes: 0,
-                total: Some(10),
-                state: State::Waiting,
-                digest: None,
-            })
+            .map(|index| Item::queued(index.to_string(), false, Some(10)))
             .collect(),
         ..Default::default()
     }
@@ -22,6 +16,135 @@ fn queue() -> Transfers {
 
 fn finished(index: usize, result: Result<(), TransferError>) -> TransferEvent {
     TransferEvent::Finished { index, result }
+}
+
+fn discovered(index: usize, path: &str, directory: bool) -> TransferEvent {
+    TransferEvent::Discovered {
+        index,
+        path: path.to_owned(),
+        directory,
+    }
+}
+
+#[test]
+fn mixed_selection_marks_only_selected_folders_and_keeps_root_indices() {
+    let mut queue = queue();
+    queue.items[1] = Item::queued("资料".into(), true, Some(4096));
+    queue.items[3] = Item::queued("空目录".into(), true, None);
+    let batch = queue.route.as_ref().unwrap().batch(&queue.items);
+    assert_eq!(batch.names, ["0", "资料", "2", "空目录"]);
+    assert_eq!(batch.folders, [1, 3]);
+    assert!(batch.parents.is_empty());
+    assert!(batch.verify.is_none());
+    assert_eq!(queue.items[1].total, None);
+
+    queue.apply(discovered(4, "资料/子目录", true), None);
+    queue.apply(finished(1, Ok(())), None);
+    queue.apply(finished(3, Ok(())), None);
+    queue.apply(discovered(5, "资料/子目录/a", false), None);
+    queue.apply(finished(4, Ok(())), None);
+    queue.apply(
+        TransferEvent::Progress {
+            index: 5,
+            bytes: 2,
+            total: Some(7),
+        },
+        None,
+    );
+    assert_eq!((queue.finished, queue.succeeded), (3, 3));
+    assert_eq!(queue.items[2].path, "2");
+    assert!(queue.items[4].directory);
+    assert_eq!(queue.items[5].bytes, 2);
+    assert_eq!(queue.items[5].total, Some(7));
+    assert_eq!(
+        queue.items[5].tooltip(queue.route.as_ref().unwrap()),
+        "/remote/资料/子目录/a"
+    );
+}
+
+#[test]
+fn nested_retry_and_verify_keep_the_original_roots_and_distinct_parent_components() {
+    for direction in [Direction::Download, Direction::Upload] {
+        let mut queue = queue();
+        Rc::get_mut(queue.route.as_mut().unwrap())
+            .unwrap()
+            .direction = direction;
+        queue.items[0] = Item::queued("0".into(), true, None);
+        queue.apply(discovered(4, "0/目录 A", true), None);
+        queue.apply(discovered(5, "0/目录 A/log.txt", false), None);
+        for i in 0..5 {
+            queue.apply(finished(i, Ok(())), None);
+        }
+        queue.apply(finished(5, Err(TransferError::NotDirectory)), None);
+        let retry = queue.single(5, Recovery::Retry).unwrap();
+        queue.apply(
+            TransferEvent::Committing {
+                index: 0,
+                digest: [8; 32],
+            },
+            Some(5),
+        );
+        queue.stop();
+        assert!(queue.single(5, Recovery::Retry).is_none());
+        let verify = queue.single(5, Recovery::Verify).unwrap();
+        assert_eq!(retry.verify, None);
+        assert_eq!(verify.verify, Some([8; 32]));
+        for batch in [retry, verify] {
+            assert_eq!(batch.direction, direction);
+            assert_eq!(batch.names, ["log.txt"]);
+            assert!(batch.folders.is_empty());
+            assert_eq!(batch.parents, ["0", "目录 A"]);
+            assert_eq!(batch.local, PathBuf::from("原始目录"));
+            assert_eq!(batch.remote, "/remote");
+        }
+        queue.apply(finished(0, Ok(())), Some(5));
+        assert_eq!((queue.finished, queue.succeeded), (6, 6));
+        assert_eq!(queue.items[5].path, "0/目录 A/log.txt");
+        if direction == Direction::Download {
+            let expected = PathBuf::from("原始目录")
+                .join("0")
+                .join("目录 A")
+                .join("log.txt");
+            assert_eq!(
+                queue.items[5].tooltip(queue.route.as_ref().unwrap()),
+                expected.to_string_lossy()
+            );
+        }
+    }
+}
+
+#[test]
+fn folders_invalid_names_and_skipped_items_never_offer_file_recovery() {
+    let mut queue = queue();
+    queue.items[0] = Item::queued("0".into(), true, None);
+    queue.apply(finished(0, Err(TransferError::NotDirectory)), None);
+    queue.apply(finished(1, Err(TransferError::InvalidName)), None);
+    queue.apply(finished(2, Err(TransferError::Skipped)), None);
+    queue.apply(finished(3, Err(TransferError::TooLarge)), None);
+    for item in &queue.items {
+        assert_eq!(item.recovery(), None);
+    }
+}
+
+#[test]
+fn cancellation_drains_new_rows_and_does_not_cancel_an_already_prepared_folder() {
+    let mut queue = queue();
+    queue.items[0] = Item::queued("0".into(), true, None);
+    let (send, events) = async_channel::bounded(3);
+    queue.pump = Some(Pump {
+        _task: Task::ready(()),
+        events,
+        single: None,
+    });
+    send.try_send(discovered(4, "0/a", false)).unwrap();
+    send.try_send(discovered(5, "0/b", false)).unwrap();
+    send.try_send(finished(0, Ok(()))).unwrap();
+    queue.stop();
+    assert_eq!((queue.finished, queue.succeeded), (6, 1));
+    assert_eq!(queue.items[0].state, State::Finished(Ok(())));
+    for item in &queue.items[1..] {
+        assert_eq!(item.state, State::Finished(Err(TransferError::Cancelled)));
+    }
 }
 
 #[test]

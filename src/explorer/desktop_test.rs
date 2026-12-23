@@ -360,6 +360,100 @@ pub(crate) async fn exercise(
     assert_eq!(second, b"confirmed overwrite");
     assert_eq!(third, b"restored source");
     println!("SFTP desktop skip, overwrite and single-file retry after navigation OK");
+
+    // Five rows fit without scrolling: root, two subfolders and two files.
+    // A fault on the last commit must leave the rest of the tree usable.
+    let source = root.join("上传区");
+    let folder = "项目资料";
+    let nested = source.join(folder).join("子目录");
+    fs::create_dir_all(source.join(folder).join("空目录")).unwrap();
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("data.txt"), b"original").unwrap();
+    fs::write(nested.join("retry-upload.bin"), b"retry this one").unwrap();
+    let output = root.join("接收区");
+    fs::create_dir(&output).unwrap();
+    handle
+        .update(cx, |tem, _, cx| {
+            tem.browse(Location::Local(source.clone()), cx);
+        })
+        .unwrap();
+    wait(cx, "").await;
+    click(cx, 304., title + 101., Modifiers::none());
+    handle
+        .update(cx, |tem, _, _| {
+            assert_eq!(tem.local_files.path, Some(Location::Local(source)));
+            assert!(tem.local_files.selected.contains(&0));
+        })
+        .unwrap();
+    click(cx, 293., title + 50., Modifiers::none());
+    wait(cx, "").await;
+    let failed = handle
+        .update(cx, |tem, _, cx| {
+            let queue = &tem.remote.as_ref().unwrap().transfers;
+            let row = queue.index_of("项目资料/子目录/retry-upload.bin").unwrap();
+            assert_eq!(
+                queue.result(row),
+                Some(Err(TransferError::PermissionDenied))
+            );
+            let other = queue.index_of("项目资料/子目录/data.txt").unwrap();
+            assert_eq!(queue.result(other), Some(Ok(())));
+            tem.browse(Location::Local(output.clone()), cx);
+            row
+        })
+        .unwrap();
+    wait(cx, "").await;
+    fs::write(nested.join("data.txt"), b"do not send again").unwrap();
+    click(
+        cx,
+        960. - 36.,
+        bottom - (4 - failed) as f32 * 29. - 14.5,
+        Modifiers::none(),
+    );
+    wait(cx, "").await;
+    let index = handle
+        .update(cx, |tem, _, _| {
+            let remote = tem.remote.as_ref().unwrap();
+            assert!(remote.transfers.all_succeeded());
+            remote
+                .files
+                .entries
+                .iter()
+                .position(|e| e.name == folder && e.directory)
+                .unwrap()
+        })
+        .unwrap();
+    let remote_top = (title + 35. + bottom) / 2.;
+    click(
+        cx,
+        304.,
+        // This fixture also displays the skipped-name warning above the rows.
+        remote_top + 84. + index as f32 * 24.,
+        Modifiers::none(),
+    );
+    handle
+        .update(cx, |tem, _, _| {
+            assert!(tem.remote.as_ref().unwrap().files.selected.contains(&index));
+        })
+        .unwrap();
+    click(cx, 293., remote_top + 15., Modifiers::none());
+    wait(cx, "").await;
+    let received = output.join(folder);
+    assert!(received.join("空目录").is_dir());
+    assert_eq!(
+        fs::read(received.join("子目录/data.txt")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        fs::read(received.join("子目录/retry-upload.bin")).unwrap(),
+        b"retry this one"
+    );
+    let expanded = handle
+        .update(cx, |tem, w, _| {
+            assert!(tem.remote.as_ref().unwrap().transfers.all_succeeded());
+            tem.layout(w).queue_height
+        })
+        .unwrap();
+    println!("Recursive folder checkboxes, empty folders, nested paths and single-file retry OK");
     handle
         .update(cx, |tem, _, cx| {
             enter(tem, Side::Remote, "受限", cx);

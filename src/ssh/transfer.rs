@@ -1,5 +1,6 @@
 //! Each file is staged in its destination directory. An overwrite decision
 //! belongs to exactly one attempt, never the rest of the batch or a retry.
+mod folders;
 mod verify;
 
 use std::{
@@ -36,12 +37,22 @@ pub(crate) struct Batch {
     pub local: PathBuf,
     pub remote: String,
     pub names: Vec<String>,
+    /// Indices of selected folders. A file replaced by a directory must
+    /// never silently become an instruction to send the whole tree.
+    pub folders: Vec<usize>,
+    /// One component per level, only for retrying or verifying a single file.
+    pub parents: Vec<String>,
     /// A single, read-only check against the bytes sent on a previous attempt.
     pub verify: Option<[u8; 32]>,
 }
 
 #[derive(Debug)]
 pub(crate) enum TransferEvent {
+    Discovered {
+        index: usize,
+        path: String,
+        directory: bool,
+    },
     Conflict {
         index: usize,
         reply: Sender<bool>,
@@ -70,6 +81,10 @@ pub(crate) enum TransferError {
     Changed,
     Unsupported,
     InvalidName,
+    NameCollision,
+    NotDirectory,
+    TooLarge,
+    Skipped,
     NotFile,
     PermissionDenied,
     Disconnected,
@@ -103,7 +118,7 @@ impl From<Error> for TransferError {
 
 // Both endpoints must see one ordinary filename. In particular a Windows
 // drive prefix, alternate data stream or DOS device is not a destination.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if matches!(name, "" | "." | "..")
         || name.contains(['/', '\\', ':'])
         || name.chars().any(|c| {
@@ -145,43 +160,36 @@ pub(super) async fn run(
     cancel: &Receiver<()>,
 ) -> bool {
     let mut reusable = true;
-    let base = batch.remote.trim_end_matches('/');
-    for (index, name) in batch.names.iter().enumerate() {
+    let mut stopped = None;
+    let mut pending = folders::Pending::new(&batch);
+    while let Some((index, entry)) = pending.next() {
+        let parent = entry.path.rsplit_once('/').map_or("", |(base, _)| base);
         let item = Item {
             client,
             posix_rename,
             events,
             cancel,
             index,
+            batch: &batch,
+            parent,
         };
-        let valid = batch.remote.starts_with('/') && valid_name(name);
-        let result = if let Some(digest) = batch.verify {
-            if valid && batch.names.len() == 1 {
-                item.verify(
-                    batch.direction,
-                    &batch.local.join(name),
-                    &format!("{base}/{name}"),
-                    digest,
-                )
-                .await
-            } else {
-                Err(TransferError::Uncertain)
-            }
-        } else if item.cancelled() {
-            Err(TransferError::Cancelled)
-        } else if !valid {
-            Err(TransferError::InvalidName)
-        } else {
-            let local = batch.local.join(name);
-            let remote = format!("{base}/{name}");
-            match batch.direction {
-                Direction::Upload => item.upload(&local, base, &remote).await,
-                Direction::Download => item.download(&batch.local, local, &remote).await,
-            }
+        // Do not wait for another full timeout for every queued descendant.
+        let mut result = match stopped {
+            Some(error) => Err(error),
+            None => item.process(&entry, &mut pending).await,
         };
+        if let Err(error @ (TransferError::Disconnected | TransferError::Timeout)) = result {
+            stopped = Some(error);
+        }
+        if batch.verify.is_some() && result.is_err() {
+            result = Err(TransferError::Uncertain);
+        }
         if matches!(
             result,
-            Err(TransferError::Disconnected | TransferError::Timeout | TransferError::Uncertain)
+            Err(TransferError::Disconnected
+                | TransferError::Timeout
+                | TransferError::Uncertain
+                | TransferError::Cancelled)
         ) {
             reusable = false;
         }
@@ -202,6 +210,8 @@ struct Item<'a> {
     events: &'a Sender<TransferEvent>,
     cancel: &'a Receiver<()>,
     index: usize,
+    batch: &'a Batch,
+    parent: &'a str,
 }
 
 impl Item<'_> {
@@ -354,7 +364,7 @@ impl Item<'_> {
     }
 
     async fn open_local(local: &Path) -> Result<(fs::File, u64), TransferError> {
-        if !fs::symlink_metadata(local).await?.is_file() {
+        if !folders::regular(&fs::symlink_metadata(local).await?) {
             return Err(TransferError::NotFile);
         }
         let mut options = fs::OpenOptions::new();
@@ -365,7 +375,7 @@ impl Item<'_> {
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
         let input = options.open(local).await?;
         let meta = input.metadata().await?;
-        if !meta.is_file() {
+        if !folders::regular(&meta) {
             return Err(TransferError::NotFile);
         }
         Ok((input, meta.len()))
@@ -380,6 +390,7 @@ impl Item<'_> {
                 return Err(TransferError::Unsupported);
             }
             self.confirm().await?;
+            self.remote_parents().await?;
         }
         self.progress(0, total).await?;
         let temp = format!("{base}/.tem-{:032x}.part", rand::random::<u128>());
@@ -402,6 +413,7 @@ impl Item<'_> {
         let result = async {
             let digest = copied?;
             closed?;
+            self.remote_parents().await?;
             if self.remote_target(remote).await? != original {
                 return Err(TransferError::Changed);
             }
@@ -429,7 +441,7 @@ impl Item<'_> {
             }
         }
         .await;
-        if result.is_err() {
+        if result.is_err() && self.remote_parents().await.is_ok() {
             let _ = self.client.remove(temp).await;
         }
         result
@@ -447,7 +459,13 @@ impl Item<'_> {
             return Err(TransferError::NotFile);
         }
         if original.is_some() {
+            folders::check_spelling(&local).await?;
             self.confirm().await?;
+            self.local_parents().await?;
+            self.remote_parents().await?;
+            if !self.client.lstat(remote).await?.attrs.is_regular() {
+                return Err(TransferError::NotFile);
+            }
         }
         self.progress(0, attrs.size).await?;
         let dir = directory.to_path_buf();
@@ -485,9 +503,12 @@ impl Item<'_> {
         flushed?;
         self.committing(digest).await?;
         let cancel = self.cancel.clone();
+        let root = self.batch.local.clone();
+        let parent = self.parent.to_owned();
         spawn_blocking(move || {
             // Recheck here, after waiting for a blocking worker, immediately
             // before publishing the staged file.
+            folders::check_local(&root, &parent)?;
             if local_stamp(std::fs::symlink_metadata(&local))? != original {
                 return Err(TransferError::Changed);
             }
@@ -526,7 +547,7 @@ fn local_stamp(
     metadata: io::Result<std::fs::Metadata>,
 ) -> Result<Option<LocalStamp>, TransferError> {
     match metadata {
-        Ok(meta) if meta.is_file() => Ok(Some(LocalStamp {
+        Ok(meta) if folders::regular(&meta) => Ok(Some(LocalStamp {
             size: meta.len(),
             modified: meta.modified()?,
             created: meta.created().ok(),
