@@ -3,6 +3,8 @@ mod auth;
 #[cfg(test)]
 pub(crate) mod auth_tests;
 mod files;
+mod forward;
+mod jump;
 mod shell;
 mod store;
 #[cfg(test)]
@@ -23,6 +25,8 @@ use tokio::{net::TcpStream, sync::oneshot, time::timeout};
 
 pub(crate) use auth::{Credentials, Login, LoginAttempt};
 pub(crate) use files::{FileError, RemoteListing};
+pub(crate) use forward::{Forward, ForwardError, ForwardEvent};
+pub(crate) use jump::Jump;
 pub(crate) use shell::{RemoteShell, ShellEnd, ShellEvent};
 pub(crate) use store::HostStore;
 pub(crate) use transfer::{Batch, Direction, TransferError, TransferEvent};
@@ -34,6 +38,17 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
+    pub fn parse_destination(input: &str) -> Result<Self> {
+        let input = input.trim();
+        let explicit = if input.starts_with('[') {
+            input.contains("]:")
+        } else {
+            input.matches(':').count() == 1
+        };
+        ensure!(explicit, "expected host:port or [IPv6]:port");
+        Self::parse(input)
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
         let input = input.trim();
         let (host, port) = if let Some(rest) = input.strip_prefix('[') {
@@ -112,6 +127,7 @@ pub(crate) enum Failure {
     Authentication,
     KeyFile,
     PrivateKey,
+    Jump,
     Connection,
     Timeout,
 }
@@ -130,6 +146,8 @@ struct HostCheck {
     trusted: Option<PublicKey>,
     prompts: Option<Sender<Prompt>>,
     accepted: Option<oneshot::Sender<PublicKey>>,
+    // Drop with this SSH transport, even on cancelled key exchange.
+    _tunnel: Option<oneshot::Sender<()>>,
 }
 
 impl client::Handler for HostCheck {
@@ -178,8 +196,9 @@ async fn verify(
     endpoint: Endpoint,
     store: HostStore,
     prompts: Sender<Prompt>,
+    jump: Option<&Jump>,
 ) -> Result<Verified, Failure> {
-    let (connection, status) = connect(&endpoint, &store, Some(prompts)).await?;
+    let (connection, status) = connect(&endpoint, &store, Some(prompts), jump).await?;
     let _ = connection
         .disconnect(Disconnect::ByApplication, "", "")
         .await;
@@ -192,6 +211,7 @@ async fn connect(
     endpoint: &Endpoint,
     store: &HostStore,
     prompts: Option<Sender<Prompt>>,
+    jump: Option<&Jump>,
 ) -> Result<(client::Handle<HostCheck>, Verified), Failure> {
     let trusted = store.load(endpoint).map_err(|_| Failure::Storage)?;
     let known = trusted.is_some();
@@ -200,30 +220,35 @@ async fn connect(
         return Err(Failure::Untrusted);
     }
     let (accepted, mut key) = oneshot::channel();
-    let check = HostCheck {
+    let mut check = HostCheck {
         trusted,
         prompts,
         accepted: Some(accepted),
+        _tunnel: None,
     };
-    let socket = timeout(
-        Duration::from_secs(10),
-        TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
-    )
-    .await
-    .map_err(|_| Failure::Timeout)?
-    .map_err(|_| Failure::Connection)?;
-    let config = client::Config {
+    let config = Arc::new(client::Config {
         inactivity_timeout: probe.then(|| Duration::from_secs(15)),
         // Detect a lost transport without expiring an idle interactive shell.
         keepalive_interval: (!probe).then(|| Duration::from_secs(10)),
         keepalive_max: 3,
         ..Default::default()
-    };
-    let connection = timeout(
-        Duration::from_secs(if probe { 120 } else { 15 }),
-        client::connect_stream(Arc::new(config), socket, check),
-    )
-    .await
+    });
+    let limit = Duration::from_secs(if probe { 120 } else { 15 });
+    let connection = if let Some(jump) = jump {
+        // Resolution belongs to the jump host. Never fall back to local TCP.
+        let (socket, guard) = jump.open(endpoint).await?;
+        check._tunnel = Some(guard);
+        timeout(limit, client::connect_stream(config, socket, check)).await
+    } else {
+        let socket = timeout(
+            Duration::from_secs(10),
+            TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+        )
+        .await
+        .map_err(|_| Failure::Timeout)?
+        .map_err(|_| Failure::Connection)?;
+        timeout(limit, client::connect_stream(config, socket, check)).await
+    }
     .map_err(|_| Failure::Timeout)??;
     let key = key.try_recv().map_err(|_| Failure::Connection)?;
     let status = if known {
@@ -258,14 +283,24 @@ pub(crate) struct Probe {
 
 impl Probe {
     pub fn with_store(endpoint: Endpoint, store: HostStore) -> Result<Self, Failure> {
+        Self::start(endpoint, store, None)
+    }
+
+    pub fn via_jump(endpoint: Endpoint, store: HostStore, jump: Jump) -> Result<Self, Failure> {
+        Self::start(endpoint, store, Some(jump))
+    }
+
+    fn start(endpoint: Endpoint, store: HostStore, jump: Option<Jump>) -> Result<Self, Failure> {
         let (prompts, questions) = bounded(1);
         let (tx, result) = bounded(1);
         spawn_worker(async move {
-            tokio::select! {
+            let status = tokio::select! {
                 biased;
-                _ = tx.closed() => (),
-                status = verify(endpoint, store, prompts) => { let _ = tx.try_send(status); }
-            }
+                _ = tx.closed() => return,
+                _ = jump::disconnected(jump.as_ref()) => Err(Failure::Jump),
+                status = verify(endpoint, store, prompts, jump.as_ref()) => status,
+            };
+            let _ = tx.try_send(status);
         })?;
         Ok(Self {
             prompts: questions,
@@ -277,6 +312,34 @@ impl Probe {
 #[cfg(test)]
 mod endpoint_tests {
     use super::*;
+    #[test]
+    fn forward_destinations_require_unambiguous_nonzero_ports() {
+        for (input, normalized) in [
+            ("Example.ORG:2222", "example.org:2222"),
+            ("127.0.0.1:22", "127.0.0.1:22"),
+            ("[::1]:65535", "[::1]:65535"),
+        ] {
+            assert_eq!(
+                Endpoint::parse_destination(input).unwrap().to_string(),
+                normalized
+            );
+        }
+        for bad in [
+            "example.org",
+            "127.0.0.1",
+            "[::1]",
+            "::1:443",
+            ":443",
+            "host:0",
+            "host:",
+            "[::1]:0",
+            "host:65536",
+            "user@host:22",
+        ] {
+            assert!(Endpoint::parse_destination(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn normalize_identity_and_keep_ports_distinct() {
         let endpoint = Endpoint::parse("Example.ORG.").unwrap();

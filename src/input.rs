@@ -94,11 +94,7 @@ impl EntityInputHandler for Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.host_dialog.is_some()
-            || self.bookmarks.is_some()
-            || !self.interactive()
-            || self.layout(window).overlay
-        {
+        if self.dialog_open() || !self.interactive() || self.layout(window).overlay {
             return;
         }
         self.composition.update(text, selection);
@@ -234,10 +230,21 @@ impl Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.host_dialog.is_some() || self.bookmarks.is_some() {
+        if self.dialog_open() {
             return;
         }
         let stroke = &event.keystroke;
+        if stroke.modifiers.control
+            && stroke.modifiers.shift
+            && stroke.key.eq_ignore_ascii_case("p")
+            && self.remote.as_ref().is_some_and(|remote| remote.active())
+        {
+            if !event.is_held {
+                self.open_ports(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if stroke.modifiers.control
             && stroke.modifiers.shift
             && stroke.key.eq_ignore_ascii_case("f")

@@ -7,6 +7,7 @@ mod frame;
 mod host_dialog;
 mod i18n;
 mod input;
+mod ports;
 mod pty;
 mod remote;
 mod screen;
@@ -46,6 +47,7 @@ struct Tem {
     app_icon: Arc<gpui::RenderImage>,
     host_dialog: Option<gpui::Entity<host_dialog::HostDialog>>,
     bookmarks: Option<gpui::Entity<bookmarks::BookmarkDialog>>,
+    ports_open: bool,
     remote: Option<remote::Remote>,
     files_open: bool,
     local_files: explorer::Pane,
@@ -113,6 +115,7 @@ impl Tem {
             app_icon: frame::app_icon(cx),
             host_dialog: None,
             bookmarks: None,
+            ports_open: false,
             remote: None,
             files_open: false,
             local_files: Default::default(),
@@ -184,8 +187,12 @@ impl Tem {
             .map_or(self.session.is_some(), remote::Remote::active)
     }
 
+    fn dialog_open(&self) -> bool {
+        self.host_dialog.is_some() || self.bookmarks.is_some() || self.ports_open
+    }
+
     fn send(&mut self, bytes: &[u8]) {
-        if self.host_dialog.is_some() || self.bookmarks.is_some() || !self.interactive() {
+        if self.dialog_open() || !self.interactive() {
             return;
         }
         let term = &mut self.active_screen_mut().term;
@@ -324,6 +331,9 @@ impl Render for Tem {
             .child(self.status_bar(&layout, grid, cx))
             .children(self.disconnect_notice(layout.queue_height, cx))
             .children(self.host_dialog.clone())
+            .when(self.ports_open, |body| {
+                body.children(self.remote.as_ref().map(|r| r.ports.clone()))
+            })
             .children(self.bookmarks.clone());
         self.frame(body, window, cx)
     }

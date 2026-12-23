@@ -23,6 +23,7 @@ pub(crate) struct Remote {
     pub shell: RemoteShell,
     pub files: crate::explorer::Pane,
     pub transfers: crate::explorer::Transfers,
+    pub ports: gpui::Entity<crate::ports::Ports>,
     state: State,
     grid: GridSize,
     // Replacing the remote drops the receiver and all pending callbacks with it.
@@ -98,7 +99,12 @@ impl Remote {
             State::Running => tr("已连接", "Connected"),
             State::Ended(_) => tr("已断开", "Disconnected"),
         };
-        format!("{label}  {}@{}", self.target.username, self.target.address)
+        let mut line = format!("{label}  {}@{}", self.target.username, self.target.address);
+        if let Some(hop) = &self.target.via {
+            line.push_str(tr("  经 ", "  via "));
+            line.push_str(&hop.address);
+        }
+        line
     }
 
     fn notice(&self) -> Option<String> {
@@ -172,7 +178,7 @@ impl Tem {
             }
         });
         // Reauthentication may open a different account. Keep the old queue
-        // only on a manual reconnect to the same user, host and port.
+        // only when the user, host, port and route still match.
         let mut transfers = self
             .remote
             .as_mut()
@@ -180,6 +186,7 @@ impl Tem {
                 old.ended()
                     && old.target.address == target.address
                     && old.target.username == target.username
+                    && old.target.via == target.via
             })
             .map(|old| std::mem::take(&mut old.transfers))
             .unwrap_or_default();
@@ -191,6 +198,7 @@ impl Tem {
             shell,
             files: Default::default(),
             transfers,
+            ports: crate::ports::Ports::new(cx),
             state: State::Opening,
             grid,
             _pump: pump,
@@ -203,6 +211,7 @@ impl Tem {
 
     pub(crate) fn return_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
+        self.ports_open = false;
         self.remote.take();
         self.composition = Composition::default();
         self.scroll_rows = 0.;

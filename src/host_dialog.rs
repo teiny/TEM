@@ -3,8 +3,8 @@ use std::ops::Range;
 #[cfg(all(test, windows))]
 pub(super) mod desktop_test;
 mod login;
-use login::LoginForm;
 pub(crate) use login::LoginTarget;
+use login::{JumpInfo, LoginForm};
 
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
@@ -15,8 +15,23 @@ use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME},
     i18n::tr,
-    ssh::{Endpoint, Failure, HostStore, Probe, Prompt, Verified},
+    ssh::{Endpoint, Failure, HostStore, Jump, Probe, Prompt, Verified},
 };
+
+#[derive(Default)]
+enum Route {
+    #[default]
+    Direct,
+    // Keep a typed or bookmarked destination separate from the jump login.
+    Jump {
+        destination: String,
+        form: LoginForm,
+    },
+    Via {
+        hop: JumpInfo,
+        handle: Jump,
+    },
+}
 
 enum State {
     Input,
@@ -36,6 +51,7 @@ pub(crate) struct HostDialog {
     state: State,
     store: Option<HostStore>,
     login: LoginForm,
+    route: Route,
     reconnect: bool,
     task: Option<Task<()>>,
 }
@@ -62,10 +78,7 @@ impl Tem {
     }
 
     pub(crate) fn open_host_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.host_dialog.is_some()
-            || self.bookmarks.is_some()
-            || !self.composition.text.is_empty()
-        {
+        if self.dialog_open() || !self.composition.text.is_empty() {
             return;
         }
         let target = match &self.remote {
@@ -77,10 +90,22 @@ impl Tem {
         self.host_dialog = Some(cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
+            let (address, login, route) = match target {
+                Some(t) if let Some(hop) = &t.via => (
+                    hop.address.clone(),
+                    LoginForm::prefilled(hop.username.clone(), hop.key_path.clone()),
+                    Route::Jump {
+                        destination: t.address.clone(),
+                        form: LoginForm::reconnect(t),
+                    },
+                ),
+                Some(t) => (t.address.clone(), LoginForm::reconnect(t), Route::Direct),
+                None => Default::default(),
+            };
             HostDialog {
                 parent,
                 focus,
-                address: target.map(|t| t.address.clone()).unwrap_or_default(),
+                address,
                 selection: 0..0,
                 invalid: false,
                 state: if target.is_some() {
@@ -89,7 +114,8 @@ impl Tem {
                     State::Input
                 },
                 store: target.map(|t| t.store.clone()).or_else(HostStore::local),
-                login: target.map(LoginForm::reconnect).unwrap_or_default(),
+                login,
+                route,
                 reconnect: target.is_some(),
                 task: None,
             }
@@ -99,10 +125,41 @@ impl Tem {
 }
 
 impl HostDialog {
+    fn toggle_jump(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Input) || self.reconnect {
+            return;
+        }
+        match &self.route {
+            Route::Direct => {
+                if self.invalid {
+                    // A rejected edit must not restore an older destination
+                    // or its bookmarked key after the jump login.
+                    self.address.clear();
+                    self.login = LoginForm::default();
+                }
+                self.route = Route::Jump {
+                    destination: std::mem::take(&mut self.address),
+                    form: std::mem::take(&mut self.login),
+                };
+            }
+            Route::Jump { .. } => {
+                if let Route::Jump { destination, form } = std::mem::take(&mut self.route) {
+                    self.address = destination;
+                    self.login = form;
+                }
+            }
+            Route::Via { .. } => return,
+        }
+        self.invalid = false;
+        self.selection = self.address.len()..self.address.len();
+        cx.notify();
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping both the pending decision and task closes the worker channels.
         self.state = State::Input;
         self.login = LoginForm::default();
+        self.route = Route::Direct;
         self.task.take();
         let _ = self.parent.update(cx, |tem, cx| {
             tem.host_dialog = None;
@@ -126,8 +183,10 @@ impl HostDialog {
             .store
             .clone()
             .ok_or(Failure::Storage)
-            .and_then(|store| Probe::with_store(endpoint, store))
-        {
+            .and_then(|store| match &self.route {
+                Route::Via { handle, .. } => Probe::via_jump(endpoint, store, handle.clone()),
+                _ => Probe::with_store(endpoint, store),
+            }) {
             Ok(probe) => {
                 self.state = State::Checking;
                 self.task = Some(cx.spawn(async move |view, cx| {
@@ -214,6 +273,7 @@ impl HostDialog {
             let len = self.address.len();
             match key {
                 "enter" if !event.is_held => self.start(cx),
+                "j" if modifiers.control && !event.is_held => self.toggle_jump(cx),
                 "a" if modifiers.control || modifiers.platform => self.selection = 0..len,
                 "v" if modifiers.control || modifiers.platform => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -405,6 +465,45 @@ impl Render for HostDialog {
         let columns = ((window.viewport_size().width - px(88.)) / px(8.5)).clamp(6., 54.) as usize;
         let mut body = div().flex().flex_col().gap_2();
         let mut actions = div().flex().justify_end().gap_2().flex_wrap();
+        let jumping = matches!(self.route, Route::Jump { .. });
+        if matches!(self.state, State::Input)
+            && !self.reconnect
+            && !matches!(self.route, Route::Via { .. })
+        {
+            let mode = |via: bool, label, cx: &mut Context<Self>| {
+                button(label, jumping == via).on_click(cx.listener(move |this, _, _, cx| {
+                    if matches!(this.route, Route::Jump { .. }) != via {
+                        this.toggle_jump(cx);
+                    }
+                }))
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(mode(false, tr("直连", "Direct"), cx))
+                    .child(mode(true, tr("通过跳板机", "Via Jump Host"), cx)),
+            );
+        }
+        match &self.route {
+            Route::Jump { .. } => {
+                body = body.child(
+                    div()
+                        .text_color(rgb(0x75beff))
+                        .child(tr("1 / 2   跳板机", "1 / 2   Jump host")),
+                );
+            }
+            Route::Via { hop, .. } => {
+                body = body
+                    .child(div().text_color(rgb(0x75beff)).child(tr(
+                        "2 / 2   目标主机 · 经跳板机",
+                        "2 / 2   Destination via jump host",
+                    )))
+                    .child(code(&hop.address, columns));
+            }
+            Route::Direct => {}
+        }
         if !matches!(self.state, State::Input) {
             body = body.child(code(&self.address, columns));
         }
@@ -422,10 +521,17 @@ impl Render for HostDialog {
                             "Check the address and port, e.g. [::1]:2222.",
                         )))
                     })
-                    .child(div().text_color(rgb(0xababab)).child(tr(
-                        "先核验主机身份，核验通过后可继续登录。",
-                        "Verify the host before logging in.",
-                    )));
+                    .child(div().text_color(rgb(0xababab)).child(if jumping {
+                        tr(
+                            "先登录跳板机，再核验目标主机。",
+                            "Log in to the jump host first, then verify the destination.",
+                        )
+                    } else {
+                        tr(
+                            "先核验主机身份，核验通过后可继续登录。",
+                            "Verify the host before logging in.",
+                        )
+                    }));
                 actions = actions
                     .child(
                         button(tr("取消", "Cancel"), false)
@@ -531,6 +637,10 @@ impl Render for HostDialog {
                     Err(Failure::Timeout) => tr(
                         "等待核验超时，已断开连接。",
                         "Verification timed out. The connection was closed.",
+                    ),
+                    Err(Failure::Jump) => tr(
+                        "跳板连接中断或转发被拒绝。请检查目标地址和跳板机权限，必要时关闭并重新登录。",
+                        "Jump connection lost or forwarding refused. Check the destination and permissions, then reconnect if needed.",
                     ),
                     Err(Failure::Certificate) => tr(
                         "暂不支持 SSH 主机证书，已阻止连接。",

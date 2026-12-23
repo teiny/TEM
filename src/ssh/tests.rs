@@ -90,7 +90,7 @@ async fn handshake(
     timeout(Duration::from_secs(10), async {
         let ((), outcome, ()) = tokio::join!(
             serve_once(listener, key),
-            verify(endpoint, store, sender),
+            verify(endpoint, store, sender, None),
             respond
         );
         outcome

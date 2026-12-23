@@ -1,6 +1,7 @@
 //! Loopback-only SSH authentication, echo, and synthetic SFTP directories.
 #[cfg(windows)]
 mod installed;
+pub(crate) mod routing;
 mod sftp;
 #[cfg(windows)]
 pub(crate) mod tabs;
@@ -48,6 +49,7 @@ struct Connection {
     shell: Option<ChannelId>,
     pending: Option<Channel<server::Msg>>,
     files: Service,
+    echoes: routing::Echoes,
 }
 
 impl Account {
@@ -59,6 +61,7 @@ impl Account {
             shell: None,
             pending: None,
             files,
+            echoes: Default::default(),
         }
     }
 }
@@ -99,6 +102,20 @@ impl server::Handler for Connection {
                 Auth::reject()
             },
         )
+    }
+
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<server::Msg>,
+        host: &str,
+        port: u32,
+        _: &str,
+        _: u32,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
+        routing::echo(&mut self.echoes, channel, host, port, reply).await;
+        Ok(())
     }
 
     async fn channel_open_session(
@@ -373,6 +390,18 @@ impl Fixture {
         Receiver<ShellEvent>,
         server::RunningSession<Connection>,
     ) {
+        self.shell_with(self.account.connection(terminal, files))
+            .await
+    }
+
+    async fn shell_with(
+        &self,
+        handler: Connection,
+    ) -> (
+        RemoteShell,
+        Receiver<ShellEvent>,
+        server::RunningSession<Connection>,
+    ) {
         let login = Login {
             username: USER.into(),
             credentials: Credentials::Password(self.account.password.clone()),
@@ -384,7 +413,6 @@ impl Fixture {
             keys: vec![self.host.clone()],
             ..Default::default()
         };
-        let handler = self.account.connection(terminal, files);
         let session = server::run_stream(Arc::new(config), stream, handler)
             .await
             .unwrap();

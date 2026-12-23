@@ -137,7 +137,7 @@ impl Tem {
             Some(remote) if remote.ended() => tr("重新连接 SSH", "Reconnect SSH").to_owned(),
             Some(remote) => format!("{}@{}", remote.target.username, remote.target.address),
         };
-        let enabled = can_connect && self.host_dialog.is_none() && self.bookmarks.is_none();
+        let enabled = can_connect && !self.dialog_open();
         let field = if enabled { div() } else { drag_region() };
         field
             .id("connection-title")
@@ -231,30 +231,25 @@ impl Tem {
                                 .size(px(25.))
                                 .mr_2()
                                 .rounded_sm()
-                                .when(
-                                    self.host_dialog.is_none() && self.bookmarks.is_none(),
-                                    |d| {
-                                        d.cursor_pointer()
-                                            .hover(|s| s.bg(rgb(0x353535)))
-                                            .tooltip(|_, cx| {
-                                                cx.new(|_| {
-                                                    Hint(
-                                                        tr(
-                                                            "切换侧栏  Ctrl+Shift+E",
-                                                            "Toggle Sidebar  Ctrl+Shift+E",
-                                                        )
-                                                        .into(),
+                                .when(!self.dialog_open(), |d| {
+                                    d.cursor_pointer()
+                                        .hover(|s| s.bg(rgb(0x353535)))
+                                        .tooltip(|_, cx| {
+                                            cx.new(|_| {
+                                                Hint(
+                                                    tr(
+                                                        "切换侧栏  Ctrl+Shift+E",
+                                                        "Toggle Sidebar  Ctrl+Shift+E",
                                                     )
-                                                })
-                                                .into()
+                                                    .into(),
+                                                )
                                             })
-                                            .on_click(
-                                                cx.listener(|tem, _, w, cx| {
-                                                    tem.toggle_files(w, cx)
-                                                }),
-                                            )
-                                    },
-                                )
+                                            .into()
+                                        })
+                                        .on_click(
+                                            cx.listener(|tem, _, w, cx| tem.toggle_files(w, cx)),
+                                        )
+                                })
                                 .child(icon(
                                     Icon::Sidebar,
                                     19.,
@@ -354,6 +349,38 @@ impl Tem {
                     .when(!self.interactive(), |d| d.text_color(rgb(0xe7b777)))
                     .child(status),
             )
+            .when_some(self.remote.as_ref().filter(|r| r.active()), |d, remote| {
+                let count = remote.ports.read(cx).listening();
+                let label = tr("端口", "Ports");
+                d.child(
+                    div()
+                        .id("ports")
+                        .h_full()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .px_1()
+                        .hover(|s| s.bg(rgb(0x363636)))
+                        .when(count > 0, |s| s.text_color(rgb(0x73c991)))
+                        .tooltip(|_, cx| {
+                            cx.new(|_| {
+                                Hint(
+                                    tr("端口转发  Ctrl+Shift+P", "Port forwarding  Ctrl+Shift+P")
+                                        .into(),
+                                )
+                            })
+                            .into()
+                        })
+                        .on_click(cx.listener(|tem, _, w, cx| tem.open_ports(w, cx)))
+                        .child(if count == 0 {
+                            label.to_owned()
+                        } else {
+                            format!("{label} {count}")
+                        }),
+                )
+            })
             .when(!can_connect, |d| {
                 d.child(
                     div()

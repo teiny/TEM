@@ -41,8 +41,7 @@ impl Workspace {
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let old = self.tabs[self.active].read(cx);
-        if old.host_dialog.is_some() || old.bookmarks.is_some() || !old.composition.text.is_empty()
-        {
+        if old.dialog_open() || !old.composition.text.is_empty() {
             return;
         }
         match action {

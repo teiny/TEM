@@ -12,11 +12,19 @@ enum Field {
 }
 
 // Only these non-secret fields survive a login. Reconnect asks for fresh credentials.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct JumpInfo {
+    pub address: String,
+    pub username: String,
+    pub key_path: Option<PathBuf>,
+}
+
 pub(crate) struct LoginTarget {
     pub address: String,
     pub username: String,
     pub store: HostStore,
     pub(crate) key_path: Option<PathBuf>,
+    pub via: Option<JumpInfo>,
 }
 
 #[derive(Default)]
@@ -304,8 +312,18 @@ impl HostDialog {
                 Credentials::Password(_) => None,
             },
             store: store.clone(),
+            via: match &self.route {
+                Route::Via { hop, .. } => Some(hop.clone()),
+                _ => None,
+            },
         };
-        let attempt = match LoginAttempt::with_store(endpoint, store, login) {
+        let attempt = match &self.route {
+            Route::Via { handle, .. } => {
+                LoginAttempt::via_jump(endpoint, store, login, handle.clone())
+            }
+            _ => LoginAttempt::with_store(endpoint, store, login),
+        };
+        let attempt = match attempt {
             Ok(attempt) => attempt,
             Err(error) => {
                 self.login_failed(error);
@@ -327,6 +345,37 @@ impl HostDialog {
                 let Some(parent) = this.parent.upgrade() else {
                     return;
                 };
+                if matches!(this.route, Route::Jump { .. }) {
+                    match status.and_then(|()| attempt.into_jump()) {
+                        Ok(handle) => {
+                            let Route::Jump { destination, form } = std::mem::take(&mut this.route)
+                            else {
+                                unreachable!()
+                            };
+                            let hop = JumpInfo {
+                                address: target.address,
+                                username: target.username,
+                                key_path: target.key_path,
+                            };
+                            let same_hop = this.reconnect
+                                && parent
+                                    .read(cx)
+                                    .remote
+                                    .as_ref()
+                                    .and_then(|r| r.target.via.as_ref())
+                                    == Some(&hop);
+                            this.route = Route::Via { hop, handle };
+                            this.address = destination;
+                            this.selection = this.address.len()..this.address.len();
+                            this.login = form;
+                            this.state = if same_hop { State::Login } else { State::Input };
+                            window.notify_text_input_changed(&this.focus);
+                        }
+                        Err(error) => this.login_failed(error),
+                    }
+                    cx.notify();
+                    return;
+                }
                 let grid = parent.read(cx).layout(window).grid;
                 match status.and_then(|()| attempt.open_shell(grid.cols, grid.rows)) {
                     Ok((shell, events)) => {
@@ -335,6 +384,8 @@ impl HostDialog {
                             tem.attach_shell(target, grid, shell, events, cx);
                             window.focus(&tem.focus, cx);
                         });
+                        // The shell worker now owns the only necessary jump handle.
+                        this.route = Route::Direct;
                     }
                     Err(error) => this.login_failed(error),
                 }

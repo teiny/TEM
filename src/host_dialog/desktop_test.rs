@@ -218,4 +218,125 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         })
         .unwrap();
     println!("SSH dialog input, explicit consent and focus restoration OK");
+    jump_login(handle, cx).await;
+}
+
+async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
+    use crate::ssh::auth_tests::routing::{TARGET, desktop_jump};
+    let press = |cx: &mut AsyncApp, key: &'static str| {
+        AnyWindowHandle::from(handle)
+            .update(cx, |_, w, cx| {
+                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
+            })
+            .unwrap();
+    };
+    let executor = cx.background_executor().clone();
+    let frame = || executor.timer(Duration::from_millis(70));
+    let dir = tempfile::tempdir().unwrap();
+    let server = desktop_jump();
+    press(cx, "ctrl-shift-h");
+    frame().await;
+    let dialog = handle
+        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
+        .unwrap();
+    let wait = async |cx: &mut AsyncApp, ready: fn(&HostDialog) -> bool| {
+        for _ in 0..90 {
+            frame().await;
+            if dialog.update(cx, |d, _| ready(d)) {
+                return;
+            }
+        }
+        panic!("jump login did not reach expected step");
+    };
+    // A target entered before switching routes must not become the jump login.
+    dialog.update(cx, |d, cx| {
+        d.store = Some(HostStore::new(dir.path().to_owned()));
+        d.edit(0..0, TARGET, cx);
+    });
+    press(cx, "ctrl-j");
+    frame().await;
+    dialog.update(cx, |d, cx| {
+        assert!(matches!(d.route, Route::Jump { .. }) && d.address.is_empty());
+        d.edit(0..0, &server.address, cx);
+    });
+    for (address, secret) in [
+        (&*server.address, &server.password),
+        (TARGET, &server.target_password),
+    ] {
+        wait(cx, |d| matches!(d.state, State::Input)).await;
+        dialog.update(cx, |d, _| assert_eq!(d.address, address));
+        press(cx, "enter");
+        wait(cx, |d| matches!(d.state, State::Confirm(_))).await;
+        press(cx, "ctrl-enter");
+        wait(cx, |d| matches!(d.state, State::Done(Ok(Verified::Saved)))).await;
+        press(cx, "enter");
+        wait(cx, |d| matches!(d.state, State::Login)).await;
+        dialog.update(cx, |d, cx| {
+            assert_eq!(d.login.selection(), 0..0);
+            d.login.edit(None, server.username);
+            cx.notify();
+        });
+        press(cx, "enter");
+        dialog.update(cx, |d, cx| {
+            assert!(d.login.text_for_range(0..1).is_none());
+            d.login.edit(None, secret);
+            cx.notify();
+        });
+        press(cx, "enter");
+    }
+    for _ in 0..90 {
+        frame().await;
+        if handle
+            .update(cx, |tem, _, _| {
+                tem.remote.is_some() && visible(tem).contains("SESSION-1")
+            })
+            .unwrap()
+        {
+            break;
+        }
+    }
+    handle
+        .update(cx, |tem, w, cx| {
+            let remote = tem.remote.as_ref().unwrap();
+            assert!(remote.active() && tem.focus.is_focused(w));
+            assert_eq!(remote.target.address, TARGET);
+            assert_eq!(remote.target.via.as_ref().unwrap().address, server.address);
+            assert!(tem.host_dialog.is_none());
+            assert!(visible(tem).contains("SESSION-1"));
+            assert!(matches!(dialog.read(cx).route, Route::Direct));
+        })
+        .unwrap();
+    crate::ports::desktop_test::exercise(handle, cx).await;
+    press(cx, "ctrl-d");
+    for _ in 0..90 {
+        frame().await;
+        if handle
+            .update(cx, |tem, _, _| tem.remote.as_ref().unwrap().ended())
+            .unwrap()
+        {
+            break;
+        }
+    }
+    press(cx, "ctrl-shift-h");
+    frame().await;
+    handle
+        .update(cx, |tem, _, cx| {
+            let view = tem.host_dialog.as_ref().unwrap().read(cx);
+            assert!(view.reconnect && matches!(view.state, State::Login));
+            assert!(matches!(&view.route,Route::Jump{destination,..} if destination==TARGET));
+            assert_eq!(view.address, server.address);
+            assert!(view.login.text_for_range(0..1).is_none());
+        })
+        .unwrap();
+    press(cx, "escape");
+    handle
+        .update(cx, |tem, w, cx| tem.return_local(w, cx))
+        .unwrap();
+    server
+        .stopped
+        .recv()
+        .await
+        .expect("jump worker did not exit");
+    dir.close().unwrap();
+    println!("Jump and target verified separately, port stopped, reconnect starts at jump");
 }

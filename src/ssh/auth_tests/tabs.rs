@@ -24,6 +24,7 @@ pub(crate) async fn connect(number: u8, pause: Option<sftp::Pause>) -> Host {
                 username: USER.into(),
                 store: server.store.clone(),
                 key_path: None,
+                via: None,
             };
             let (done, stopped) = bounded(1);
             let host = Host {

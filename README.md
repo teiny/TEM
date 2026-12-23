@@ -21,6 +21,8 @@ same window. You can keep typing in the shell while files transfer.
 | --- | --- |
 | Local terminal | Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
+| Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
+| Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
 | Host bookmarks | Save, edit and delete connections. Search by name, host or username and reopen a saved connection after restarting TEM. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and search | Switch between local terminals and SSH hosts. Each tab keeps its own output, search results and transfer queue. |
@@ -129,6 +131,28 @@ If authentication fails, check the username and method, re-enter the password
 or passphrase and try again.
 TEM does not save passwords, passphrases or copies of private keys.
 
+## Connect through a jump host
+
+1. Open a local tab and press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the initial address field, `Ctrl+J` switches between this mode and **Direct**.
+2. Enter the jump host, for example `gateway.example.org:22`. Verify its fingerprint and log in. TEM does not request a shell on this host.
+3. Enter the destination, for example `app.internal:2222`. If you opened a bookmark first, its details apply to this step. Check the destination's own fingerprint and log in with its credentials.
+
+The jump host resolves the destination name and must allow SSH `direct-tcpip` channels.
+TEM never falls back to a direct connection. Each host can use a different password or private key.
+Reconnecting starts with the jump host and checks both host keys again.
+Bookmarks do not save the route. Select **Via Jump Host** each time you open one through a gateway.
+
+## Forward a local TCP port
+
+1. In a connected SSH tab, click **Ports** in the status bar or press `Ctrl+Shift+P`.
+2. Set **Destination** to a host and port reachable from the final SSH host. For example, `localhost:8080` means port 8080 on that host. Use brackets for IPv6, as in `[::1]:8080`.
+3. Enter `18080` as the **Local port**, or leave it blank to pick a free port. Click **Forward Port** or press Enter. Connect your local client to the displayed address, for example `127.0.0.1:18080`.
+4. Press Esc to close the panel while forwarding continues. Open it again and click **Stop** to release the port and close its active connections.
+
+**Listening** means the local port is open. The SSH server connects to the destination for each incoming client.
+Each tab allows up to 16 forwards with 32 active clients per forward. Disconnecting or closing a tab stops its forwards.
+Reconnecting does not recreate them. TEM currently supports local TCP forwarding on `127.0.0.1` only.
+
 ## Work in a remote shell
 
 After login, TEM opens an interactive shell on the authenticated connection.
@@ -207,6 +231,8 @@ its results.
 | Authentication failed | Check the username and authentication method. For key login, select the matching private key and use its passphrase. |
 | Host Key Changed | Stop and check both fingerprints with the administrator. TEM blocks the connection and keeps the saved key. |
 | SFTP is unavailable | The SSH terminal still works. Ask the administrator whether the SFTP subsystem is enabled and another channel is allowed, then refresh the remote pane. |
+| Local port in use | Stop the existing forward or leave the local port blank to request a free port. |
+| Forwarding refused | Check the SSH server's forwarding policy and destination. A failed forwarded connection leaves the shell and listener available. |
 
 ## Tests
 
@@ -216,6 +242,7 @@ keys, generated credentials and a temporary store. An in-memory SFTP tree
 and an echo shell exercise concurrent directory reads, batch round trips,
 overwrite decisions, cancellation, disconnects, lost replies, permission
 errors and channel restrictions without requiring an external server.
+Loopback tests also exercise jump host login, concurrent TCP clients, rejected channels and port reuse after shutdown.
 
 On a Windows desktop, use the following command to check PowerShell and GPUI.
 

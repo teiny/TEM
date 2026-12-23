@@ -5866,6 +5866,7 @@ dependencies = [
  "async-channel",
  "dirs",
  "embed-resource",
+ "futures-util",
  "gpui",
  "gpui_platform",
  "image",

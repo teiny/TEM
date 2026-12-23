@@ -20,20 +20,46 @@ pub(crate) enum Credentials {
 }
 
 pub(crate) struct LoginAttempt {
-    // Dropping the attempt before opening a shell cancels the connection.
+    // Dropping the attempt before selecting a role cancels the connection.
     pub events: Receiver<Result<(), Failure>>,
-    open: oneshot::Sender<shell::ShellRequest>,
+    open: oneshot::Sender<Role>,
+    direct: bool,
+}
+
+enum Role {
+    Shell(shell::ShellRequest),
+    Jump(jump::Worker),
 }
 
 impl LoginAttempt {
     pub fn with_store(endpoint: Endpoint, store: HostStore, login: Login) -> Result<Self, Failure> {
+        Self::start(endpoint, store, login, None)
+    }
+
+    pub fn via_jump(
+        endpoint: Endpoint,
+        store: HostStore,
+        login: Login,
+        jump: Jump,
+    ) -> Result<Self, Failure> {
+        Self::start(endpoint, store, login, Some(jump))
+    }
+
+    fn start(
+        endpoint: Endpoint,
+        store: HostStore,
+        login: Login,
+        jump: Option<Jump>,
+    ) -> Result<Self, Failure> {
         let (tx, events) = bounded(1);
-        let (open, mut requested) = oneshot::channel::<shell::ShellRequest>();
+        let (open, mut requested) = oneshot::channel();
+        let direct = jump.is_none();
         spawn_worker(async move {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
-                result = timeout(Duration::from_secs(45), authenticate(endpoint, store, login)) => {
+                _ = jump::disconnected(jump.as_ref()) => Err(Failure::Jump),
+                result = timeout(Duration::from_secs(45), authenticate(endpoint, store, login, jump.as_ref())) => {
                     result.unwrap_or(Err(Failure::Timeout))
                 }
             };
@@ -48,12 +74,18 @@ impl LoginAttempt {
             let request = tokio::select! {
                 _ = &mut connection => return,
                 request = &mut requested => request.ok(),
-                // open_shell consumes the login receiver after sending its
+                // Selecting a role consumes the login receiver after sending its
                 // request. Both wakeups may be ready on the same poll.
                 _ = tx.closed() => requested.try_recv().ok(),
             };
-            if let Some(request) = request {
-                request.run(&connection).await;
+            match request {
+                Some(Role::Shell(request)) => request.run(&connection).await,
+                Some(Role::Jump(worker)) => {
+                    if worker.run(&mut connection).await.is_err() {
+                        return;
+                    }
+                }
+                None => {}
             }
             // Give the transport a bounded chance to flush SSH_DISCONNECT.
             let _ = timeout(Duration::from_secs(1), async {
@@ -63,8 +95,25 @@ impl LoginAttempt {
                 let _ = connection.await;
             })
             .await;
+            // The target keeps the jump transport alive through SSH_DISCONNECT.
+            drop(jump);
         })?;
-        Ok(Self { events, open })
+        Ok(Self {
+            events,
+            open,
+            direct,
+        })
+    }
+
+    pub fn into_jump(self) -> Result<Jump, Failure> {
+        if !self.direct {
+            return Err(Failure::Jump);
+        }
+        let (jump, worker) = Jump::new();
+        self.open
+            .send(Role::Jump(worker))
+            .map_err(|_| Failure::Jump)?;
+        Ok(jump)
     }
 
     pub fn open_shell(
@@ -73,7 +122,9 @@ impl LoginAttempt {
         rows: u16,
     ) -> Result<(RemoteShell, Receiver<ShellEvent>), Failure> {
         let (shell, events, request) = shell::ShellRequest::new(cols, rows);
-        self.open.send(request).map_err(|_| Failure::Connection)?;
+        self.open
+            .send(Role::Shell(request))
+            .map_err(|_| Failure::Connection)?;
         Ok((shell, events))
     }
 }
@@ -82,9 +133,10 @@ async fn authenticate(
     endpoint: Endpoint,
     store: HostStore,
     login: Login,
+    jump: Option<&Jump>,
 ) -> Result<client::Handle<HostCheck>, Failure> {
     // The key must match on this very connection, including on every retry.
-    let (mut connection, _) = connect(&endpoint, &store, None).await?;
+    let (mut connection, _) = connect(&endpoint, &store, None, jump).await?;
     let result = match login.credentials {
         Credentials::Password(mut password) => {
             // russh takes an owned String. Move its allocation without cloning.
