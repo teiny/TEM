@@ -36,6 +36,11 @@ impl Pending {
             }
         }
         let valid = batch.remote.starts_with('/')
+            && (!batch.document
+                || (batch.parents.is_empty()
+                    && batch.names.len() == 1
+                    && batch.folders.is_empty()
+                    && batch.conflict == Conflict::Ask))
             && batch.parents.len() <= MAX_DEPTH
             && batch.parents.iter().all(|part| valid_name(part))
             && (batch.parents.is_empty() || (batch.names.len() == 1 && batch.folders.is_empty()))
@@ -221,7 +226,11 @@ impl Item<'_> {
             _ => {}
         }
         let batch = self.batch;
-        let local = batch.local.join(&entry.path);
+        let local = batch.local.join(if batch.document {
+            Batch::DOCUMENT
+        } else {
+            &entry.path
+        });
         let base = batch.remote.trim_end_matches('/');
         let remote = format!("{base}/{}", entry.path);
         // A read-only check only needs the original destination. Its source
@@ -266,6 +275,24 @@ impl Item<'_> {
             };
             return pending.append(self, &entry.path, contents).await;
         }
+        let (local, remote) = if batch.conflict == Conflict::Rename {
+            let path = self.unused_path(&entry.path).await?;
+            if path != entry.path {
+                self.events
+                    .send(TransferEvent::Renamed {
+                        index: self.index,
+                        path: path.clone(),
+                    })
+                    .await
+                    .map_err(|_| TransferError::Cancelled)?;
+            }
+            match batch.direction {
+                Direction::Upload => (local, format!("{base}/{path}")),
+                Direction::Download => (batch.local.join(path), remote),
+            }
+        } else {
+            (local, remote)
+        };
         match batch.direction {
             Direction::Upload => {
                 let (parent, _) = remote.rsplit_once('/').ok_or(TransferError::InvalidName)?;
@@ -276,6 +303,43 @@ impl Item<'_> {
                     .await
             }
         }
+    }
+
+    // Probe the destination only. The ordinary no-clobber commit still checks
+    // that the selected name has not appeared while the copy was running.
+    async fn unused_path(&self, original: &str) -> Result<String, TransferError> {
+        let (dir, name) = original.split_at(original.rfind('/').map_or(0, |p| p + 1));
+        let (stem, ext) = name.split_at(name.rfind('.').filter(|&p| p != 0).unwrap_or(name.len()));
+        for n in 0..=1000 {
+            if self.cancelled() {
+                return Err(TransferError::Cancelled);
+            }
+            let path = if n == 0 {
+                original.to_owned()
+            } else {
+                format!("{dir}{stem} ({n}){ext}")
+            };
+            match self.batch.direction {
+                Direction::Upload => {
+                    let base = self.batch.remote.trim_end_matches('/');
+                    match self.client.lstat(format!("{base}/{path}")).await {
+                        Ok(_) => {}
+                        Err(Error::Status(s)) if s.status_code == StatusCode::NoSuchFile => {
+                            return Ok(path);
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Direction::Download => {
+                    match fs::symlink_metadata(self.batch.local.join(&path)).await {
+                        Ok(_) => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(path),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            }
+        }
+        Err(TransferError::Exists)
     }
 
     async fn local_contents(&self, path: &Path) -> Result<Contents, TransferError> {
@@ -400,6 +464,8 @@ mod tests {
     #[test]
     fn nested_retry_requires_individual_components_and_a_single_file() {
         let mut batch = Batch {
+            document: false,
+            conflict: Conflict::Ask,
             direction: Direction::Download,
             local: PathBuf::from("downloads"),
             remote: "/work".into(),

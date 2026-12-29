@@ -7,6 +7,58 @@ use std::{io::ErrorKind, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::{net::TcpListener, time::timeout};
 
+#[test]
+fn ssh_settings_apply_only_to_interactive_keepalives() {
+    let mut settings = Network {
+        keepalive: 35,
+        max_missed: 7,
+        ..Default::default()
+    };
+    let config = client_config(settings, false);
+    assert_eq!(config.keepalive_interval, Some(Duration::from_secs(35)));
+    assert_eq!(config.keepalive_max, 7);
+    assert_eq!(config.inactivity_timeout, None);
+    let probe = client_config(settings, true);
+    assert_eq!(probe.keepalive_interval, None);
+    assert_eq!(probe.inactivity_timeout, Some(Duration::from_secs(15)));
+    settings.keepalive = 0;
+    assert_eq!(client_config(settings, false).keepalive_interval, None);
+}
+
+#[tokio::test]
+async fn probe_and_login_capture_timeout_before_starting_their_workers() {
+    // Hold the jump channel open without replying. Each worker must take
+    // its timeout from the caller, including a fresh authentication attempt.
+    let (jump, _worker) = Jump::new();
+    let endpoint = Endpoint::parse("example.test").unwrap();
+    let dir = TempDir::new().unwrap();
+    let store = HostStore::new(dir.path().to_owned());
+    store.save(&endpoint, host_key().public_key()).unwrap();
+    let initial = crate::preferences::current();
+    let mut changed = initial.clone();
+    changed.network.connect_timeout = 1;
+    crate::preferences::set_for_test(changed);
+    let probe = Probe::via_jump(endpoint.clone(), store.clone(), jump.clone()).unwrap();
+    let login = Login {
+        username: "tester".into(),
+        credentials: Credentials::Password(Default::default()),
+    };
+    let attempt = LoginAttempt::via_jump(endpoint, store, login, jump).unwrap();
+    crate::preferences::set_for_test(initial);
+    timeout(Duration::from_secs(5), async {
+        assert!(matches!(
+            probe.result.recv().await.unwrap(),
+            Err(Failure::Timeout)
+        ));
+        assert!(matches!(
+            attempt.events.recv().await.unwrap(),
+            Err(Failure::Timeout)
+        ));
+    })
+    .await
+    .unwrap();
+}
+
 // No authentication methods or shell are provided by this test server.
 struct HandshakeOnly;
 
@@ -90,7 +142,7 @@ async fn handshake(
     timeout(Duration::from_secs(10), async {
         let ((), outcome, ()) = tokio::join!(
             serve_once(listener, key),
-            verify(endpoint, store, sender, None),
+            verify(endpoint, store, sender, None, Network::default()),
             respond
         );
         outcome

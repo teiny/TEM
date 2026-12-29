@@ -113,6 +113,21 @@ impl LoginForm {
         Ok(())
     }
 
+    pub(in crate::host_dialog) fn refresh_credentials(&mut self, cx: &gpui::App) {
+        // A lock refreshes every window. Drop any filled secret immediately,
+        // even if the user never submits this login form.
+        if self.credentials.pending.is_none()
+            && let Err(message) = self.check_vault(cx)
+        {
+            self.error = Some(message);
+        }
+        if let Some(source) = &self.credentials.save
+            && !same_unlock(source, vault::active(cx).as_ref())
+        {
+            self.credentials.save = None;
+        }
+    }
+
     fn begin_access(&mut self, forget: bool) -> Result<Rc<()>, Error> {
         if !forget && !self.secret.is_empty() {
             return Err(tr(

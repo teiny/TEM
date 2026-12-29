@@ -8,6 +8,23 @@ pub(super) enum Row {
 }
 
 impl Row {
+    pub(super) fn display_title(self, book: &Book) -> String {
+        match self {
+            Row::Host(i) => crate::preferences::network::current()
+                .name(self.title(book), &book.items()[i].address),
+            Row::Group(_) => self.title(book).to_owned(),
+        }
+    }
+
+    pub(super) fn activates(self, clicks: usize, double_click: bool) -> bool {
+        clicks
+            == if double_click && matches!(self, Self::Host(_)) {
+                2
+            } else {
+                1
+            }
+    }
+
     pub fn group(self, book: &Book) -> &str {
         match self {
             Row::Host(i) => &book.items()[i].group,
@@ -95,6 +112,17 @@ pub(super) fn rows(book: &Book, query: &str, closed: &HashSet<String>) -> Vec<Ro
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn double_click_changes_host_activation_only() {
+        assert!(Row::Host(0).activates(1, false));
+        assert!(!Row::Host(0).activates(2, false));
+        assert!(!Row::Host(0).activates(1, true));
+        assert!(Row::Host(0).activates(2, true));
+        assert!(!Row::Host(0).activates(3, true));
+        assert!(Row::Group(0).activates(1, true));
+        assert!(!Row::Group(0).activates(2, true));
+    }
+
     #[test]
     fn tree_preserves_empty_groups_and_expands_only_matching_ancestors_for_search() {
         let dir = tempfile::tempdir().unwrap();

@@ -104,6 +104,8 @@ pub(crate) async fn connect(number: u8, pause: Option<sftp::Pause>) -> Host {
                 .await;
             let target = LoginTarget {
                 bookmarked: false,
+                bookmark_name: String::new(),
+                bookmark_group: String::new(),
                 directory: String::new(),
                 address: server.endpoint.to_string(),
                 username: USER.into(),

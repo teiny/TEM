@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod appearance;
 mod bookmarks;
 mod explorer;
 mod find;
@@ -29,12 +30,12 @@ use alacritty_terminal::{
 use gpui::{
     App, Bounds, Context, CursorStyle, ElementInputHandler, FocusHandle, MouseButton,
     MouseDownEvent, MouseMoveEvent, Pixels, QuitMode, ScrollDelta, ScrollEvent, Window, canvas,
-    div, prelude::*, px, rgb, size,
+    div, prelude::*, px, size,
 };
 
 use input::Composition;
 use pty::{Output, Session};
-use screen::{BACKGROUND, CELL_H, GridSize, Screen};
+use screen::{BACKGROUND, GridSize, Screen};
 
 const PADDING: f32 = 12.;
 
@@ -47,6 +48,7 @@ enum Page {
 struct Tem {
     page: Page,
     shell_name: String,
+    resume: Option<[u8; 32]>,
     workspace: Option<gpui::WeakEntity<workspace::Workspace>>,
     find: Option<gpui::Entity<find::Find>>,
     focus: FocusHandle,
@@ -65,6 +67,8 @@ struct Tem {
     screen: Screen,
     grid: GridSize,
     composition: Composition,
+    pointer: input::Pointer,
+    paste_pending: bool,
     bounds: Bounds<Pixels>,
     scroll_rows: f32,
     sync_timer: Option<gpui::Task<()>>,
@@ -93,6 +97,7 @@ impl Tem {
         Self {
             page,
             shell_name,
+            resume: None,
             workspace: None,
             find: None,
             focus,
@@ -111,6 +116,8 @@ impl Tem {
             grid,
             screen: Screen::new(grid),
             composition: Composition::default(),
+            pointer: Default::default(),
+            paste_pending: false,
             bounds: Bounds::default(),
             scroll_rows: 0.,
             sync_timer: None,
@@ -215,7 +222,7 @@ impl Tem {
     }
 
     fn dialog_open(&self) -> bool {
-        self.host_dialog.is_some() || self.bookmark_modal || self.ports_open
+        self.host_dialog.is_some() || self.bookmark_modal || self.ports_open || self.paste_pending
     }
 
     fn send(&mut self, bytes: &[u8]) {
@@ -233,11 +240,17 @@ impl Tem {
     }
 
     fn select(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
         if self.layout(window).overlay {
             self.toggle_sidebar(window, cx);
             return;
         }
         window.focus(&self.focus, cx);
+        if !self.begin_selection(event, window, cx) {
+            return;
+        }
         let (cell, side) = self
             .active_screen()
             .hit(event.position - self.bounds.origin);
@@ -247,7 +260,7 @@ impl Tem {
     }
 
     fn drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.pressed_button == Some(MouseButton::Left) {
+        if self.drag_selection(event) {
             let (cell, side) = self
                 .active_screen()
                 .hit(event.position - self.bounds.origin);
@@ -259,15 +272,21 @@ impl Tem {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            return;
+        }
+        let lines = preferences::interaction().wheel_lines as f32;
         self.scroll_rows += match event.delta {
-            ScrollDelta::Lines(delta) => delta.y * 3.,
-            ScrollDelta::Pixels(delta) => delta.y / px(CELL_H),
+            ScrollDelta::Lines(delta) => delta.y * lines,
+            ScrollDelta::Pixels(delta) => delta.y / px(screen::cell_h()) * lines / 3.,
         };
         let rows = self.scroll_rows.trunc() as i32;
         self.scroll_rows -= rows as f32;
-        self.active_screen_mut()
-            .term
-            .scroll_display(Scroll::Delta(rows));
+        if !self.forward_wheel(event, rows) {
+            self.active_screen_mut()
+                .term
+                .scroll_display(Scroll::Delta(rows));
+        }
         cx.notify();
     }
 }
@@ -281,6 +300,7 @@ impl Tem {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (gpui::Div, GridSize) {
+        self.active_screen_mut().update_history();
         if self.screen.resize(grid) {
             self.grid = grid;
             if let Some(session) = &self.session {
@@ -320,16 +340,25 @@ impl Tem {
             .relative()
             .flex_1()
             .min_h_0()
-            .p(px(PADDING))
+            .p(crate::appearance::px(PADDING))
             .overflow_hidden()
             .cursor(CursorStyle::IBeam)
             .when(active, |d| {
                 d.on_mouse_down(MouseButton::Left, cx.listener(Self::select))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::select))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::select))
                     .on_mouse_move(cx.listener(Self::drag))
+                    .capture_any_mouse_up(cx.listener(Self::release_pointer))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_pointer))
+                    .on_mouse_up_out(MouseButton::Right, cx.listener(Self::release_pointer))
+                    .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release_pointer))
             })
             .on_scroll(cx.listener(Self::scroll))
             .child(terminal.size_full())
-            .when(active, |d| d.children(self.find.clone()));
+            .when(active, |d| {
+                d.children(self.find.clone())
+                    .children(self.terminal_menu(cx))
+            });
         (surface, grid)
     }
 }
@@ -348,7 +377,13 @@ impl Render for Tem {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(BACKGROUND))
+            .bg(
+                if matches!(self.page, Page::Terminal) || self.remote.is_some() {
+                    gpui::rgb(preferences::appearance().scheme.palette().bg)
+                } else {
+                    crate::appearance::rgb(BACKGROUND)
+                },
+            )
             .track_focus(&self.focus)
             .when(!matches!(self.page, Page::Settings(_)), |d| {
                 d.on_key_down(cx.listener(Self::key_down))

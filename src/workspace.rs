@@ -3,8 +3,10 @@
 pub(crate) mod desktop_test;
 mod pages;
 mod panes;
+pub(crate) mod session;
 mod split;
 
+use crate::appearance::{px, rgb};
 use crate::{
     Page, Tem,
     bookmarks::{Bookmark, LoginMode},
@@ -15,7 +17,7 @@ use crate::{
     screen::BACKGROUND,
     settings::SettingsPage,
 };
-use gpui::{Context, Div, Entity, KeyDownEvent, Pixels, Point, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, KeyDownEvent, Pixels, Point, Window, div, prelude::*};
 use split::{Axis, Divider, Tree};
 
 const MAX_PANES: usize = 8;
@@ -79,13 +81,25 @@ enum Action {
 
 impl Workspace {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::appearance::apply(window, cx);
+        cx.observe_window_appearance(window, |_, window, cx| {
+            window.refresh();
+            cx.notify();
+        })
+        .detach();
         let owner = cx.weak_entity();
         window.on_window_should_close(cx, move |w, cx| {
             owner
                 .update(cx, |ws, cx| ws.allow_exit(w, cx))
                 .unwrap_or(true)
         });
-        let startup = preferences::current().startup;
+        let settings = preferences::current();
+        if settings.restore_session
+            && let Some(snapshot) = settings.session.filter(|s| s.valid())
+        {
+            return Self::restore(snapshot, window, cx);
+        }
+        let startup = settings.startup;
         let page = if startup == Startup::Welcome {
             Page::Welcome
         } else {
@@ -146,6 +160,7 @@ impl Workspace {
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.active];
+        let previous_pane = tab.current().entity_id();
         let old = tab.current().read(cx);
         if self.confirming_exit || old.dialog_open() || !old.composition.text.is_empty() {
             return;
@@ -248,7 +263,11 @@ impl Workspace {
             }
             _ => return,
         }
-        let pane = self.tabs[self.active].current().read(cx);
+        let target = self.tabs[self.active].current();
+        if target.entity_id() != previous_pane && target.read(cx).files_open {
+            target.update(cx, |tem, cx| tem.files_activated(cx));
+        }
+        let pane = target.read(cx);
         if let Page::Settings(page) = &pane.page {
             page.clone().update(cx, |page, cx| page.focus(window, cx));
             cx.notify();
@@ -260,6 +279,7 @@ impl Workspace {
             .map_or(&pane.focus, |bar| &bar.read(cx).focus)
             .clone();
         window.focus(&focus, cx);
+        Self::resume(target, window, cx);
         window.notify_text_input_changed(&focus);
         window.invalidate_character_coordinates();
         cx.notify();
@@ -271,6 +291,7 @@ impl Workspace {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::bookmarks::vault::activity(cx);
         let key = &event.keystroke;
         let mods = key.modifiers;
         let tab = &self.tabs[self.active];
@@ -323,8 +344,11 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::appearance::apply(window, cx);
         div()
+            .capture_any_mouse_down(|_, _, cx| crate::bookmarks::vault::activity(cx))
+            .on_scroll(|_, _, cx| crate::bookmarks::vault::activity(cx))
             .size_full()
             .capture_key_down(cx.listener(Self::key_down))
             .relative()
@@ -364,7 +388,7 @@ impl Tem {
             };
             let count = group.panes.len();
             let label = match &tab.remote {
-                Some(r) => format!("{}@{}", r.target.username, r.target.address),
+                Some(r) => r.title(),
                 None if matches!(tab.page, Page::Settings(_)) => tr("设置", "Settings").to_owned(),
                 None if matches!(tab.page, Page::Welcome) => tr("欢迎", "Welcome").to_owned(),
                 None if count > 1 => tr(

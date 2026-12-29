@@ -23,12 +23,32 @@ pub(crate) struct JumpInfo {
 
 pub(crate) struct LoginTarget {
     pub bookmarked: bool,
+    pub bookmark_name: String,
+    pub bookmark_group: String,
     pub directory: String,
     pub address: String,
     pub username: String,
     pub store: HostStore,
     pub(crate) key_path: Option<PathBuf>,
     pub via: Option<JumpInfo>,
+}
+
+impl LoginTarget {
+    pub(crate) fn bookmark(&self) -> Option<crate::bookmarks::Bookmark> {
+        self.bookmarked.then(|| crate::bookmarks::Bookmark {
+            name: self.bookmark_name.clone(),
+            group: self.bookmark_group.clone(),
+            username: self.username.clone(),
+            address: self.address.clone(),
+            key_path: self.key_path.clone(),
+            directory: self.directory.clone(),
+            jump: self.via.as_ref().map(|hop| crate::bookmarks::JumpBookmark {
+                address: hop.address.clone(),
+                username: hop.username.clone(),
+                key_path: hop.key_path.clone(),
+            }),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -334,6 +354,8 @@ impl HostDialog {
         };
         let target = LoginTarget {
             bookmarked: self.bookmarked,
+            bookmark_name: self.bookmark_name.clone(),
+            bookmark_group: self.bookmark_group.clone(),
             directory: self.directory.clone(),
             address: endpoint.to_string(),
             username: login.username.clone(),

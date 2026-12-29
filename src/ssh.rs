@@ -15,6 +15,7 @@ mod vim_tests;
 
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 
+use crate::preferences::network::{self, Network};
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender, bounded};
 use russh::{
@@ -197,12 +198,23 @@ async fn verify(
     store: HostStore,
     prompts: Sender<Prompt>,
     jump: Option<&Jump>,
+    settings: Network,
 ) -> Result<Verified, Failure> {
-    let (connection, status) = connect(&endpoint, &store, Some(prompts), jump).await?;
+    let (connection, status) = connect(&endpoint, &store, Some(prompts), jump, settings).await?;
     let _ = connection
         .disconnect(Disconnect::ByApplication, "", "")
         .await;
     Ok(status)
+}
+
+fn client_config(settings: Network, probe: bool) -> client::Config {
+    client::Config {
+        inactivity_timeout: probe.then(|| Duration::from_secs(15)),
+        keepalive_interval: (!probe && settings.keepalive != 0)
+            .then(|| Duration::from_secs(settings.keepalive.into())),
+        keepalive_max: settings.max_missed as usize,
+        ..Default::default()
+    }
 }
 
 // Only an identity probe can present a first-use prompt. Login and retries
@@ -212,6 +224,7 @@ async fn connect(
     store: &HostStore,
     prompts: Option<Sender<Prompt>>,
     jump: Option<&Jump>,
+    settings: Network,
 ) -> Result<(client::Handle<HostCheck>, Verified), Failure> {
     let trusted = store.load(endpoint).map_err(|_| Failure::Storage)?;
     let known = trusted.is_some();
@@ -226,22 +239,17 @@ async fn connect(
         accepted: Some(accepted),
         _tunnel: None,
     };
-    let config = Arc::new(client::Config {
-        inactivity_timeout: probe.then(|| Duration::from_secs(15)),
-        // Detect a lost transport without expiring an idle interactive shell.
-        keepalive_interval: (!probe).then(|| Duration::from_secs(10)),
-        keepalive_max: 3,
-        ..Default::default()
-    });
+    let config = Arc::new(client_config(settings, probe));
+    let connect_timeout = Duration::from_secs(settings.connect_timeout.into());
     let limit = Duration::from_secs(if probe { 120 } else { 15 });
     let connection = if let Some(jump) = jump {
         // Resolution belongs to the jump host. Never fall back to local TCP.
-        let (socket, guard) = jump.open(endpoint).await?;
+        let (socket, guard) = jump.open(endpoint, connect_timeout).await?;
         check._tunnel = Some(guard);
         timeout(limit, client::connect_stream(config, socket, check)).await
     } else {
         let socket = timeout(
-            Duration::from_secs(10),
+            connect_timeout,
             TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
         )
         .await
@@ -291,6 +299,8 @@ impl Probe {
     }
 
     fn start(endpoint: Endpoint, store: HostStore, jump: Option<Jump>) -> Result<Self, Failure> {
+        // Preferences live on the foreground thread, not on the SSH worker.
+        let settings = network::current();
         let (prompts, questions) = bounded(1);
         let (tx, result) = bounded(1);
         spawn_worker(async move {
@@ -298,7 +308,7 @@ impl Probe {
                 biased;
                 _ = tx.closed() => return,
                 _ = jump::disconnected(jump.as_ref()) => Err(Failure::Jump),
-                status = verify(endpoint, store, prompts, jump.as_ref()) => status,
+                status = verify(endpoint, store, prompts, jump.as_ref(), settings) => status,
             };
             let _ = tx.try_send(status);
         })?;

@@ -1,7 +1,12 @@
 //! User settings live in their own tab. Read the current profile on every
 //! render so the status-bar language switch and backup restores stay in sync.
+mod appearance;
+mod files;
+mod interaction;
+mod network;
 mod search;
 
+use crate::appearance::{px, rgb};
 use crate::{
     explorer::{Hint, Icon, icon},
     frame::{ACCENT, BORDER, FOREGROUND, MUTED},
@@ -10,7 +15,7 @@ use crate::{
 };
 use gpui::{
     Context, Div, FocusHandle, FontWeight, PathPromptOptions, ScrollHandle, Stateful, Window, div,
-    prelude::*, px, rgb,
+    prelude::*,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +23,10 @@ enum Section {
     All,
     General,
     Terminal,
+    Appearance,
+    Interaction,
+    Network,
+    Files,
     Modified,
 }
 
@@ -27,6 +36,10 @@ impl Section {
             Self::All => tr("全部设置", "All Settings"),
             Self::General => tr("通用", "General"),
             Self::Terminal => tr("本地终端", "Local Terminal"),
+            Self::Appearance => tr("外观", "Appearance"),
+            Self::Interaction => tr("终端交互", "Input & Scrolling"),
+            Self::Network => tr("SSH 与书签", "SSH & Bookmarks"),
+            Self::Files => tr("文件与 SFTP", "Files & SFTP"),
             Self::Modified => tr("已修改", "Modified"),
         }
     }
@@ -40,27 +53,49 @@ enum Item {
     LastTab,
     Shell,
     Directory,
+    Restore,
+    Appearance(appearance::OptionId),
+    Interaction(interaction::OptionId),
+    Network(network::OptionId),
+    Files(files::OptionId),
 }
 
 impl Item {
-    const ALL: [Self; 6] = [
-        Self::Language,
-        Self::Startup,
-        Self::Exit,
-        Self::LastTab,
-        Self::Shell,
-        Self::Directory,
-    ];
+    fn all() -> impl Iterator<Item = Self> {
+        [
+            Self::Language,
+            Self::Startup,
+            Self::Exit,
+            Self::LastTab,
+            Self::Restore,
+            Self::Shell,
+            Self::Directory,
+        ]
+        .into_iter()
+        .chain(appearance::OptionId::ALL.map(Self::Appearance))
+        .chain(interaction::OptionId::ALL.map(Self::Interaction))
+        .chain(network::OptionId::ALL.map(Self::Network))
+        .chain(files::OptionId::ALL.map(Self::Files))
+    }
 
     fn section(self) -> Section {
         match self {
             Self::Shell | Self::Directory => Section::Terminal,
+            Self::Appearance(_) => Section::Appearance,
+            Self::Interaction(_) => Section::Interaction,
+            Self::Network(_) => Section::Network,
+            Self::Files(_) => Section::Files,
             _ => Section::General,
         }
     }
 
     fn title(self) -> (&'static str, &'static str) {
         match self {
+            Self::Appearance(item) => item.title(),
+            Self::Interaction(item) => item.title(),
+            Self::Network(item) => item.title(),
+            Self::Files(item) => item.title(),
+            Self::Restore => ("启动时恢复上次会话", "Restore Previous Session"),
             Self::Language => ("界面语言", "Display Language"),
             Self::Startup => ("启动时打开", "On Startup"),
             Self::Exit => ("退出前确认", "Confirm Before Exit"),
@@ -72,6 +107,14 @@ impl Item {
 
     fn description(self) -> (&'static str, &'static str) {
         match self {
+            Self::Appearance(item) => item.description(),
+            Self::Interaction(item) => item.description(),
+            Self::Network(item) => item.description(),
+            Self::Files(item) => item.description(),
+            Self::Restore => (
+                "退出时记住终端和书签标签。下次启动时优先恢复这些标签，连接仍需验证主机和凭据。",
+                "Reopen terminal and bookmarked sessions on startup. Host and credential checks still apply.",
+            ),
             Self::Language => (
                 "立即切换 TEM 的界面语言。",
                 "Change the interface language immediately.",
@@ -101,6 +144,11 @@ impl Item {
 
     fn matches(self, query: &str) -> bool {
         let keywords = match self {
+            Self::Appearance(item) => item.keywords(),
+            Self::Interaction(item) => item.keywords(),
+            Self::Network(item) => item.keywords(),
+            Self::Files(item) => item.keywords(),
+            Self::Restore => "启动 会话 还原 重开 ssh startup tabs reopen",
             Self::Language => "中文 简体 英文 跟随系统 english system locale",
             Self::Startup => "书签 面板 欢迎页 本地终端 bookmarks welcome terminal",
             Self::Exit => {
@@ -122,6 +170,12 @@ impl Item {
     fn modified(self, settings: &Settings) -> bool {
         let default = Settings::default();
         match self {
+            Self::Restore => settings.restore_session,
+            Self::Appearance(_) | Self::Interaction(_) | Self::Network(_) | Self::Files(_) => {
+                let mut reset = settings.clone();
+                self.reset(&mut reset);
+                reset != *settings
+            }
             Self::Language => settings.language != default.language,
             Self::Startup => settings.startup != default.startup,
             Self::Exit => settings.exit != default.exit,
@@ -134,6 +188,11 @@ impl Item {
     fn reset(self, settings: &mut Settings) {
         let default = Settings::default();
         match self {
+            Self::Appearance(item) => item.reset(settings),
+            Self::Interaction(item) => item.reset(settings),
+            Self::Network(item) => item.reset(settings),
+            Self::Files(item) => item.reset(settings),
+            Self::Restore => settings.restore_session = false,
             Self::Language => settings.language = default.language,
             Self::Startup => settings.startup = default.startup,
             Self::Exit => settings.exit = default.exit,
@@ -148,6 +207,7 @@ impl Item {
 }
 
 pub(crate) struct SettingsPage {
+    fonts: Option<Vec<String>>,
     focus: FocusHandle,
     search: search::Search,
     section: Section,
@@ -159,6 +219,7 @@ pub(crate) struct SettingsPage {
 impl SettingsPage {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page = Self {
+            fonts: None,
             focus: cx.focus_handle(),
             search: Default::default(),
             section: Section::All,
@@ -280,7 +341,7 @@ impl SettingsPage {
 
     fn reset_section(&mut self, section: Section, cx: &mut Context<Self>) {
         let mut settings = preferences::current();
-        for item in Item::ALL {
+        for item in Item::all() {
             if section == Section::All || item.section() == section {
                 item.reset(&mut settings);
             }
@@ -327,6 +388,93 @@ fn choices<T: Copy + PartialEq + 'static>(
         }))
 }
 
+fn number(
+    value: u32,
+    min: u32,
+    max: u32,
+    step: u32,
+    change: fn(&mut Settings, u32),
+    cx: &Context<SettingsPage>,
+) -> Div {
+    // A track lets users cross large ranges in one click. The buttons
+    // still offer a precise step at either side of the displayed value.
+    let hit = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+    let track = hit.clone();
+    let scale = gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, w, _| {
+            track.set(bounds);
+            let mut bar = bounds;
+            bar.origin.y += px(8.);
+            bar.size.height = px(4.);
+            w.paint_quad(gpui::fill(bar, rgb(0x454545)));
+            let ratio = (value - min) as f32 / (max - min) as f32;
+            bar.size.width *= ratio;
+            w.paint_quad(gpui::fill(bar, rgb(ACCENT)));
+            let thumb = gpui::Bounds::new(
+                bar.top_right() - gpui::point(px(3.), px(5.)),
+                gpui::size(px(6.), px(14.)),
+            );
+            w.paint_quad(gpui::fill(thumb, rgb(0x75beff)));
+        },
+    );
+    let adjust = |label: &'static str, target: u32| {
+        button(label, false)
+            .when(target == value, |d| d.opacity(0.4))
+            .when(target != value, |d| {
+                d.on_click(cx.listener(move |page, _, _, cx| {
+                    let mut s = preferences::current();
+                    change(&mut s, target);
+                    page.save(s, cx);
+                }))
+            })
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_1()
+        .items_center()
+        .child(
+            div()
+                .id("value-range")
+                .w(px(150.))
+                .h(px(20.))
+                .px_1()
+                .cursor_pointer()
+                .child(scale.size_full())
+                .on_click(cx.listener(move |page, click: &gpui::ClickEvent, _, cx| {
+                    let bounds = hit.get();
+                    if bounds.size.width <= px(0.) {
+                        return;
+                    }
+                    let ratio =
+                        ((click.position().x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                    let value = min + (ratio * ((max - min) / step) as f32).round() as u32 * step;
+                    let mut s = preferences::current();
+                    change(&mut s, value);
+                    page.save(s, cx);
+                })),
+        )
+        .child(adjust("−", value.saturating_sub(step).max(min)))
+        .child(
+            div()
+                .text_center()
+                .min_w(px(60.))
+                .bg(rgb(0x313131))
+                .px_2()
+                .py_1()
+                .child(value.to_string()),
+        )
+        .child(adjust("+", value.saturating_add(step).min(max)))
+        .child(
+            div()
+                .ml_2()
+                .text_color(rgb(MUTED))
+                .text_size(px(12.))
+                .child(format!("{min} – {max}")),
+        )
+}
+
 fn path_label(path: &str) -> Stateful<Div> {
     let full_path = path.to_owned();
     div()
@@ -339,8 +487,18 @@ fn path_label(path: &str) -> Stateful<Div> {
         .child(path.to_owned())
 }
 
-fn control(item: Item, s: &Settings, cx: &Context<SettingsPage>) -> Div {
+fn control(item: Item, s: &Settings, fonts: Option<&[String]>, cx: &Context<SettingsPage>) -> Div {
     match item {
+        Item::Appearance(item) => item.control(s, fonts, cx),
+        Item::Interaction(item) => item.control(s, cx),
+        Item::Network(item) => item.control(s, cx),
+        Item::Files(item) => item.control(s, cx),
+        Item::Restore => choices(
+            s.restore_session,
+            [(false, tr("关闭", "Off")), (true, tr("开启", "On"))],
+            |s, v| s.restore_session = v,
+            cx,
+        ),
         Item::Language => choices(
             s.language,
             [
@@ -464,12 +622,18 @@ fn link(text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<Div> {
+fn row(
+    item: Item,
+    settings: &Settings,
+    fonts: Option<&[String]>,
+    cx: &Context<SettingsPage>,
+) -> Stateful<Div> {
     let changed = item.modified(settings);
     let (zh, en) = item.title();
     let (detail, description) = item.description();
     div()
-        .id(("setting", item as usize))
+        .id(en)
+        .flex_none()
         .w_full()
         .flex()
         .flex_col()
@@ -507,46 +671,59 @@ fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<
                 .text_color(rgb(0xb5b5b5))
                 .child(tr(detail, description)),
         )
-        .child(control(item, settings, cx))
+        .child(control(item, settings, fonts, cx))
 }
 
 impl SettingsPage {
-    fn navigation(&self, wide: bool, settings: &Settings, cx: &Context<Self>) -> Div {
+    fn navigation(&self, wide: bool, settings: &Settings, cx: &Context<Self>) -> Stateful<Div> {
         let sections = [
             Section::All,
             Section::General,
             Section::Terminal,
+            Section::Appearance,
+            Section::Interaction,
+            Section::Network,
+            Section::Files,
             Section::Modified,
         ];
         div()
+            .id("settings-categories")
             .flex()
             .flex_none()
             .gap_1()
             .when(wide, |d| {
                 d.flex_col()
+                    .overflow_y_scroll()
                     .w(px(154.))
                     .pr_3()
                     .pt_2()
                     .border_r_1()
                     .border_color(rgb(BORDER))
             })
-            .when(!wide, |d| d.flex_wrap().pb_2().text_size(px(12.)))
+            .when(!wide, |d| {
+                d.flex_wrap()
+                    .max_h(px(78.))
+                    .overflow_y_scroll()
+                    .pb_2()
+                    .text_size(px(12.))
+            })
             .children(sections.into_iter().map(|section| {
                 let active = section == self.section;
                 div()
                     .id(("settings-section", section as usize))
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap_1()
                     .px_2()
                     .h(px(27.))
                     .cursor_pointer()
-                    .text_color(rgb(if active { 0xffffff } else { FOREGROUND }))
+                    .text_color(rgb(FOREGROUND))
                     .when(active, |d| d.bg(rgb(0x37373d)))
                     .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
                     .child(section.label())
                     .when(section == Section::Modified, |d| {
-                        let n = Item::ALL.iter().filter(|i| i.modified(settings)).count();
+                        let n = Item::all().filter(|i| i.modified(settings)).count();
                         d.child(
                             div()
                                 .text_size(px(12.))
@@ -556,6 +733,7 @@ impl SettingsPage {
                     })
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.section = section;
+                        page.fonts = None;
                         page.confirm_reset = None;
                         page.scroll.set_offset(Default::default());
                         page.focus(window, cx);
@@ -601,7 +779,7 @@ impl SettingsPage {
         bar.child(div().text_size(px(18.)).child(tr("设置", "Settings")))
             .child(div().flex_1())
             .when(
-                matches!(self.section, Section::General | Section::Terminal),
+                !matches!(self.section, Section::All | Section::Modified),
                 |d| {
                     d.child(link(tr("重置分类", "Reset Category")).on_click(cx.listener(
                         |page, _, _, cx| {
@@ -624,8 +802,7 @@ impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = preferences::current();
         let wide = window.viewport_size().width >= px(690.);
-        let results: Vec<_> = Item::ALL
-            .into_iter()
+        let results: Vec<_> = Item::all()
             .filter(|item| {
                 let in_section = match self.section {
                     Section::All => true,
@@ -653,7 +830,11 @@ impl Render for SettingsPage {
                 };
                 d.child(div().p_3().text_color(rgb(MUTED)).child(msg))
             })
-            .children(results.iter().map(|&item| row(item, &settings, cx)));
+            .children(
+                results
+                    .iter()
+                    .map(|&item| row(item, &settings, self.fonts.as_deref(), cx)),
+            );
         div()
             .size_full()
             .flex()
@@ -696,6 +877,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn catalog_has_42_independently_searchable_settings() {
+        let mut seen = std::collections::HashSet::new();
+        for item in Item::all() {
+            let (zh, en) = item.title();
+            assert!(seen.insert(en), "duplicate control: {en}");
+            assert!(item.matches(zh) && item.matches(en));
+            assert!(!item.modified(&Settings::default()));
+        }
+        assert_eq!(seen.len(), 42);
+    }
+
+    #[test]
     fn search_in_both_languages_and_option_names() {
         for (item, words) in [
             (Item::Shell, "PowerShell  默认"),
@@ -717,7 +910,7 @@ mod tests {
             ..Default::default()
         };
         assert!(Item::Shell.modified(&settings));
-        for item in Item::ALL {
+        for item in Item::all() {
             if item.section() == Section::Terminal {
                 item.reset(&mut settings);
                 assert!(!item.modified(&settings));

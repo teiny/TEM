@@ -265,7 +265,7 @@ impl BookmarkDialog {
                         .child(display(&value[..range.start])),
                 )
                 .when(range.is_empty(), |d| {
-                    d.child(div().flex_none().w(px(1.)).h(px(16.)).bg(rgb(0xffffff)))
+                    d.child(div().flex_none().w(px(1.)).h(px(16.)).bg(rgb(0xf0f0f0)))
                 })
                 .when(!range.is_empty(), |d| {
                     d.child(

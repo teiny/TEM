@@ -1,6 +1,7 @@
 //! A find bar belongs to one terminal view, including its scrollback.
 use std::ops::Range;
 
+use crate::appearance::{px, rgb};
 use alacritty_terminal::{
     grid::Dimensions,
     index::{Column, Direction, Point as Cell, Side},
@@ -9,8 +10,7 @@ use alacritty_terminal::{
 };
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent,
-    MouseButton, Pixels, Point, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px,
-    rgb,
+    MouseButton, Pixels, Point, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*,
 };
 use unicode_width::UnicodeWidthStr;
 

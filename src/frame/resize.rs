@@ -1,4 +1,5 @@
-use gpui::{CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, div, prelude::*, px};
+use crate::appearance::px;
+use gpui::{CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Window, div, prelude::*};
 
 pub(super) fn with_edges(root: Div, window: &Window) -> Div {
     let Decorations::Client { tiling } = window.window_decorations() else {

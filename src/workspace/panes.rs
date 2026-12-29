@@ -7,11 +7,13 @@ use gpui::{
     WeakEntity, canvas,
 };
 
-const HEADER: Pixels = px(26.);
+fn header() -> Pixels {
+    px(26.)
+}
 
 fn grid_for(size: Size<Pixels>) -> GridSize {
     let pad = px(2. * PADDING);
-    GridSize::fit(size.width - pad, size.height - HEADER - pad)
+    GridSize::fit(size.width - pad, size.height - header() - pad)
 }
 
 fn positioned(bounds: Bounds<Pixels>) -> Div {
@@ -118,11 +120,7 @@ impl Tem {
 
     fn pane_label(&self, index: usize) -> (String, Icon, bool) {
         match &self.remote {
-            Some(remote) => (
-                format!("{}@{}", remote.target.username, remote.target.address),
-                Icon::Host,
-                remote.ended(),
-            ),
+            Some(remote) => (remote.title(), Icon::Host, remote.ended()),
             None => (
                 format!("{} {}", self.shell_name, index + 1),
                 Icon::Terminal,
@@ -161,7 +159,7 @@ fn pane_header(
     };
     let hint = title.clone();
     div()
-        .h(HEADER)
+        .h(header())
         .flex_none()
         .flex()
         .items_center()

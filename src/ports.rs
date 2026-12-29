@@ -3,15 +3,14 @@
 pub(crate) mod desktop_test;
 mod input;
 
+use crate::appearance::{px, rgb};
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
     i18n::tr,
     ssh::{Endpoint, Forward, ForwardError, ForwardEvent},
 };
-use gpui::{
-    Context, Entity, FocusHandle, Task, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
-};
+use gpui::{Context, Entity, FocusHandle, Task, WeakEntity, Window, div, prelude::*, rgba};
 use input::{Field, Form};
 
 pub(crate) struct Ports {
@@ -228,13 +227,9 @@ impl Render for Ports {
                 .when(!narrow, |d| {
                     d.child(div().text_color(rgb(MUTED)).child("→"))
                 })
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_ellipsis_middle()
-                        .child(rule.destination.clone()),
-                );
+                .child(div().min_w_0().truncate().text_ellipsis_middle().child(
+                    crate::preferences::network::display_address(&rule.destination),
+                ));
             list = list.child(
                 div()
                     .py_2()

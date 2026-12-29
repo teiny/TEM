@@ -47,6 +47,35 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
         custom_shell: dir.path().join("外部程序").display().to_string(),
         exit: ExitPolicy::Always,
         last_tab: LastTab::Welcome,
+        appearance: preferences::appearance::Appearance {
+            theme: preferences::appearance::Theme::Light,
+            scheme: preferences::appearance::Scheme::Dracula,
+            font: "Test Mono".into(),
+            size: 22,
+            line_height: 150,
+            zoom: 130,
+            opacity: 80,
+            blink: true,
+            cursor: preferences::appearance::Cursor::Underline,
+        },
+        interaction: preferences::interaction::Interaction {
+            copy_on_select: true,
+            history: 8000,
+            ..Default::default()
+        },
+        network: preferences::network::Network {
+            connect_timeout: 20,
+            lock_minutes: 5,
+            hide_address: true,
+            ..Default::default()
+        },
+        files: preferences::files::Files {
+            remote: "/example".into(),
+            hide_hidden: true,
+            ..Default::default()
+        },
+        restore_session: true,
+        ..Settings::default()
     };
     fs::write(
         source.join(preferences::FILE),

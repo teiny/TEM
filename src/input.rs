@@ -7,7 +7,11 @@ use gpui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::{Tem, screen::CELL_W};
+use crate::{Tem, preferences, screen::cell_w};
+
+mod mouse;
+mod paste;
+pub(crate) use mouse::Pointer;
 
 // The IME owns only the pending text. The shell owns the committed line.
 #[derive(Default)]
@@ -86,6 +90,7 @@ impl EntityInputHandler for Tem {
             return;
         }
         self.unmark_text(window, cx);
+        self.pointer.menu = None;
         if !text.is_empty() && !self.layout(window).overlay {
             self.send(text.as_bytes());
         }
@@ -120,7 +125,7 @@ impl EntityInputHandler for Tem {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let mut caret = self.active_screen().caret(bounds);
-        caret.origin.x += px(self.composition.cursor_cells() as f32 * CELL_W);
+        caret.origin.x += px(self.composition.cursor_cells() as f32 * cell_w());
         Some(caret)
     }
 
@@ -135,25 +140,8 @@ impl EntityInputHandler for Tem {
 
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
-            let bracketed = self
-                .active_screen()
-                .term
-                .mode()
-                .contains(TermMode::BRACKETED_PASTE);
-            let text = paste_text(&text, bracketed);
-            self.replace_text_in_range(None, &text, window, cx);
+            self.paste_terminal(&text, window, cx);
         }
-    }
-}
-
-fn paste_text(text: &str, bracketed: bool) -> String {
-    // Never let pasted control characters close the bracket or submit a command.
-    let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
-    text.retain(|c| !c.is_control() || matches!(c, '\n' | '\t'));
-    if bracketed && !text.is_empty() {
-        format!("\x1b[200~{text}\x1b[201~")
-    } else {
-        text.replace(['\n', '\t'], " ")
     }
 }
 
@@ -182,7 +170,9 @@ fn key_action(
     if mods.control {
         return match key.as_bytes() {
             [b'c' | b'C'] if selection || mods.shift => Some(Key::Copy),
-            [b'v' | b'V'] if !remote || mods.shift => Some(Key::Paste),
+            [b'v' | b'V'] if mods.shift || preferences::interaction().ctrl_v.pastes(remote) => {
+                Some(Key::Paste)
+            }
             [b'['..=b'_'] if remote => Some(Key::Send(vec![key.as_bytes()[0] & 0x1f])),
             _ if remote && key == "space" => Some(Key::Send(vec![0])),
             [c] if c.is_ascii_alphabetic() => Some(Key::Send(vec![c & 0x1f])),
@@ -243,6 +233,13 @@ impl Tem {
             return;
         }
         let stroke = &event.keystroke;
+        if self.pointer.menu.take().is_some() {
+            cx.notify();
+            if stroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         if stroke.modifiers.control
             && stroke.modifiers.shift
             && stroke.key.eq_ignore_ascii_case("p")
@@ -317,21 +314,32 @@ impl Tem {
         );
         match action {
             Some(Key::Send(bytes)) => self.send(&bytes),
-            Some(Key::Copy) => {
-                if let Some(text) = term.selection_to_string().filter(|s| !s.is_empty()) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    self.active_screen_mut().term.selection = None;
-                    cx.notify();
-                }
-            }
-            Some(Key::Paste) => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    self.paste(item, window, cx);
-                }
-            }
+            Some(Key::Copy) => self.copy_selection(true, cx),
+            Some(Key::Paste) => self.paste_clipboard(window, cx),
             None => return,
         }
         cx.stop_propagation();
+    }
+
+    fn copy_selection(&mut self, clear: bool, cx: &mut Context<Self>) {
+        if let Some(text) = self
+            .active_screen()
+            .term
+            .selection_to_string()
+            .filter(|s| !s.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            if clear {
+                self.active_screen_mut().term.selection = None;
+                cx.notify();
+            }
+        }
+    }
+
+    fn paste_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(item) = cx.read_from_clipboard() {
+            self.paste(item, window, cx);
+        }
     }
 }
 
@@ -404,11 +412,21 @@ mod tests {
     }
 
     #[test]
-    fn paste_keeps_unicode_without_submitting_commands() {
-        assert_eq!(paste_text("中文\r\nx\n", false), "中文 x ");
-        assert_eq!(
-            paste_text("中\r\n\x1b[201~\x03", true),
-            "\x1b[200~中\n[201~\x1b[201~"
-        );
+    fn configured_clipboard_shortcuts_leave_program_keys_available() {
+        use crate::preferences::interaction::CtrlV;
+        let original = preferences::current();
+        let mut settings = original.clone();
+        settings.interaction.ctrl_v = CtrlV::Terminal;
+        settings.interaction.copy_on_select = true;
+        preferences::set_for_test(settings.clone());
+        let action = |name, remote| key_action(&key(name), false, true, false, remote);
+        assert_eq!(action("ctrl-c", false), Some(Key::Copy));
+        assert_eq!(action("ctrl-shift-c", false), Some(Key::Copy));
+        assert_eq!(action("ctrl-v", false), Some(Key::Send(vec![22])));
+        assert_eq!(action("ctrl-shift-v", true), Some(Key::Paste));
+        settings.interaction.ctrl_v = CtrlV::Always;
+        preferences::set_for_test(settings);
+        assert_eq!(action("ctrl-v", true), Some(Key::Paste));
+        preferences::set_for_test(original);
     }
 }

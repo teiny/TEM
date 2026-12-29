@@ -1,8 +1,12 @@
 //! One explicit batch at a time, owned by the SSH session that started it.
+mod document;
+mod drop_files;
+use crate::appearance::{px, rgb};
 use async_channel::{Receiver, Sender};
+use document::Document;
 use gpui::{
     Context, Div, Pixels, Stateful, Task, UniformListScrollHandle, WeakEntity, Window, div,
-    prelude::*, px, relative, rgb, uniform_list,
+    prelude::*, relative, uniform_list,
 };
 use std::{path::PathBuf, rc::Rc};
 
@@ -15,6 +19,7 @@ use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME},
     i18n::tr,
+    preferences::files::{Conflict, DoubleClick, Files},
     ssh::{Batch, Direction, RemoteShell, TransferError, TransferEvent},
 };
 
@@ -28,6 +33,7 @@ enum State {
 }
 
 struct Item {
+    target: Option<String>,
     // Always relative to the original selection, with server-style separators.
     path: String,
     directory: bool,
@@ -46,6 +52,7 @@ enum Recovery {
 impl Item {
     fn queued(path: String, directory: bool, total: Option<u64>) -> Self {
         Self {
+            target: None,
             path,
             directory,
             bytes: 0,
@@ -85,6 +92,8 @@ struct Route {
 impl Route {
     fn batch(&self, items: &[Item]) -> Batch {
         Batch {
+            document: false,
+            conflict: Files::current().conflict,
             direction: self.direction,
             local: self.local.clone(),
             remote: self.remote.clone(),
@@ -130,6 +139,8 @@ struct Pump {
 
 #[derive(Default)]
 pub(crate) struct Transfers {
+    document: Option<Document>,
+    notice: Option<super::DirectoryMessage>,
     items: Vec<Item>,
     route: Option<Rc<Route>>,
     conflict: Option<(usize, Sender<bool>)>,
@@ -213,7 +224,10 @@ impl Transfers {
             return None;
         }
         // Retrying a nested file must not rescan its folder or flatten the path.
-        let mut parts = item.path.split('/');
+        if action == Recovery::Retry {
+            item.target = None;
+        }
+        let mut parts = item.target.as_ref().unwrap_or(&item.path).split('/');
         let leaf = parts.next_back()?.to_owned();
         match action {
             Recovery::Retry => {
@@ -226,6 +240,12 @@ impl Transfers {
         }
         self.finished -= 1;
         Some(Batch {
+            document: self.document.is_some(),
+            conflict: if self.document.is_some() {
+                Conflict::Ask
+            } else {
+                Files::current().conflict
+            },
             direction: route.direction,
             local: route.local.clone(),
             remote: route.remote.clone(),
@@ -240,6 +260,9 @@ impl Transfers {
         // A one-file operation always reports index zero on the wire.
         let row = |index| single.unwrap_or(index);
         match event {
+            TransferEvent::Renamed { index, path } => {
+                self.items[row(index)].target = Some(path);
+            }
             TransferEvent::Discovered {
                 index,
                 path,
@@ -379,6 +402,7 @@ impl Tem {
         self.files_open
             && remote.active()
             && !remote.transfers.is_running()
+            && !remote.transfers.edit_pending()
             && ready(&self.local_files)
             && ready(&remote.files)
             && !source.selected.is_empty()
@@ -393,7 +417,6 @@ impl Tem {
         if !self.can_transfer(side) {
             return;
         }
-        let overlay = self.layout(window).overlay;
         let remote = self.remote.as_mut().unwrap();
         let (Some(Location::Local(local)), Some(Location::Remote(path))) =
             (&self.local_files.path, &remote.files.path)
@@ -417,8 +440,33 @@ impl Tem {
             local: local.clone(),
             remote: path.clone(),
         };
-        let batch = route.batch(&items);
+        self.send_batch(route, items, None, window, cx);
+    }
+
+    fn send_batch(
+        &mut self,
+        route: Route,
+        items: Vec<Item>,
+        document: Option<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let overlay = self.layout(window).overlay;
+        let Some(remote) = self
+            .remote
+            .as_mut()
+            .filter(|r| r.active() && !r.transfers.is_running())
+        else {
+            return;
+        };
+        remote.files.notice = None;
+        let mut batch = route.batch(&items);
+        if document.is_some() {
+            batch.document = true;
+            batch.conflict = Conflict::Ask;
+        }
         remote.transfers = Transfers {
+            document,
             items,
             route: Some(Rc::new(route)),
             expanded: true,
@@ -461,6 +509,9 @@ impl Tem {
         let active = remote.active();
         let queue = &mut remote.transfers;
         queue.stop();
+        if queue.document.is_some() && queue.succeeded > previous_successes {
+            queue.document_finished(cx);
+        }
         // A nested retry updates its containing folder if it is still visible.
         // Never navigate back after the user browsed elsewhere mid-copy.
         let destination = queue.route.as_ref().map(|route| route.target(parent));
@@ -486,7 +537,12 @@ impl Tem {
             Direction::Upload => tr("上传队列", "Uploads"),
             Direction::Download => tr("下载队列", "Downloads"),
         };
-        let destination = route.destination().label();
+        let destination = if let Some((zh, en)) = queue.notice {
+            tr(zh, en).to_owned()
+        } else {
+            route.destination().label()
+        };
+        let pending_edit = queue.edit_pending();
         let running = queue.is_running();
         let count = queue.items.len();
         let expanded = queue.expanded;
@@ -557,7 +613,11 @@ impl Tem {
                             .truncate()
                             .text_ellipsis_start()
                             .text_color(rgb(0x999999))
-                            .child(format!("{}  {destination}", tr("目标", "To"))),
+                            .child(if queue.notice.is_some() {
+                                destination.clone()
+                            } else {
+                                format!("{}  {destination}", tr("目标", "To"))
+                            }),
                     )
                     .tooltip(move |_, cx| cx.new(|_| Hint(destination.clone())).into()),
             )
@@ -586,20 +646,35 @@ impl Tem {
                         }),
                 )
             })
+            .when(
+                !running && pending_edit && self.remote.as_ref().is_some_and(|r| r.active()),
+                |d| {
+                    let route = route.clone();
+                    d.child(
+                        div()
+                            .id("upload-edits")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .bg(rgb(0x0e639c))
+                            .hover(|s| s.bg(rgb(0x1177bb)))
+                            .on_click(cx.listener(move |tem, _, window, cx| {
+                                tem.upload_edits(&route, window, cx)
+                            }))
+                            .child(tr("回传", "Send back")),
+                    )
+                },
+            )
             .when(!running, |d| {
+                let route = route.clone();
                 d.child(
                     div()
                         .id("close-transfers")
                         .p_1()
                         .cursor_pointer()
                         .hover(|s| s.bg(rgb(0x383838)))
-                        .on_click(cx.listener(|tem, _, _, cx| {
-                            if let Some(remote) = &mut tem.remote
-                                && !remote.transfers.is_running()
-                            {
-                                remote.transfers = Transfers::default();
-                                cx.notify();
-                            }
+                        .on_click(cx.listener(move |tem, _, window, cx| {
+                            tem.close_transfers(&route, window, cx)
                         }))
                         .child(icon(Icon::Close, 15., 0xcccccc)),
                 )
@@ -673,7 +748,9 @@ fn button(label: &'static str, hint: &'static str, primary: bool) -> Stateful<Di
 
 impl Item {
     fn tooltip(&self, route: &Route) -> String {
-        let mut text = route.target(&self.path).label();
+        let mut text = route
+            .target(self.target.as_ref().unwrap_or(&self.path))
+            .label();
         let hint = match self.state {
             State::Finished(Err(TransferError::NameCollision)) => Some(tr(
                 "本地已有拼写不同但指向同一位置的名称，请检查大小写或更换目标目录。",
@@ -790,7 +867,10 @@ impl Item {
                     .min_w_0()
                     .truncate()
                     .text_ellipsis_middle()
-                    .child(self.path.clone()),
+                    .child(self.target.as_ref().map_or_else(
+                        || self.path.clone(),
+                        |path| format!("{} → {path}", self.path),
+                    )),
             )
             .when(measure && (!has_action || !compact), |d| {
                 d.child(div().flex_none().text_color(rgb(0xaaaaaa)).child(bytes))

@@ -35,6 +35,7 @@ impl Jump {
     pub(super) async fn open(
         &self,
         endpoint: &Endpoint,
+        limit: Duration,
     ) -> Result<(DuplexStream, oneshot::Sender<()>), Failure> {
         let (reply, response) = oneshot::channel();
         let (guard, cancelled) = oneshot::channel();
@@ -43,7 +44,7 @@ impl Jump {
             reply,
             cancelled,
         };
-        timeout(Duration::from_secs(10), async {
+        timeout(limit, async {
             self.requests
                 .send(request)
                 .await
@@ -52,7 +53,7 @@ impl Jump {
             Ok((socket, guard))
         })
         .await
-        .map_err(|_| Failure::Jump)?
+        .map_err(|_| Failure::Timeout)?
     }
 }
 

@@ -6,9 +6,10 @@ mod login;
 pub(crate) use login::LoginTarget;
 use login::{JumpInfo, LoginForm};
 
+use crate::appearance::{px, rgb};
 use gpui::{
     Bounds, Context, ElementInputHandler, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
-    Point, Task, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, px, rgb, rgba,
+    Point, Task, UTF16Selection, WeakEntity, Window, canvas, div, prelude::*, rgba,
 };
 
 use crate::{
@@ -55,6 +56,8 @@ pub(crate) struct HostDialog {
     login: LoginForm,
     route: Route,
     bookmarked: bool,
+    bookmark_name: String,
+    bookmark_group: String,
     automatic: bool,
     directory: String,
     reconnect: bool,
@@ -83,6 +86,8 @@ impl Tem {
                         .map(|root| HostStore::new(root.join("host-keys")));
                 }
                 dialog.bookmarked = true;
+                dialog.bookmark_name = bookmark.name;
+                dialog.bookmark_group = bookmark.group;
                 dialog.automatic = mode == LoginMode::Automatic;
                 dialog.directory = bookmark.directory;
                 let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
@@ -145,6 +150,8 @@ impl Tem {
                 login,
                 route,
                 bookmarked: target.is_some_and(|t| t.bookmarked),
+                bookmark_name: target.map(|t| t.bookmark_name.clone()).unwrap_or_default(),
+                bookmark_group: target.map(|t| t.bookmark_group.clone()).unwrap_or_default(),
                 automatic: false,
                 directory: target.map(|t| t.directory.clone()).unwrap_or_default(),
                 reconnect: target.is_some(),
@@ -281,6 +288,8 @@ impl HostDialog {
             // An edited address is a new target. Never carry the bookmark's key to it.
             self.login = LoginForm::default();
             self.bookmarked = false;
+            self.bookmark_name.clear();
+            self.bookmark_group.clear();
             self.directory.clear();
             self.address.replace_range(range, text);
             self.selection = caret..caret;
@@ -479,16 +488,16 @@ fn button(label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
         .cursor_pointer()
         .bg(rgb(if primary { ACCENT } else { 0x383838 }))
         .hover(move |b| b.bg(rgb(if primary { 0x026ec1 } else { 0x484848 })))
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(if primary { 0xffffff } else { 0xf0f0f0 }))
         .child(label)
 }
 
-fn code(text: &str, columns: usize) -> impl IntoElement {
+fn code(text: &str, columns: usize) -> gpui::Div {
     // Fingerprints and normalized hostnames are ASCII. Never elide a suffix.
-    let rows = text
-        .as_bytes()
+    let characters: Vec<_> = text.chars().collect();
+    let rows = characters
         .chunks(columns)
-        .map(|part| div().child(String::from_utf8_lossy(part).into_owned()));
+        .map(|part| div().child(part.iter().collect::<String>()));
     div()
         .flex()
         .flex_col()
@@ -500,6 +509,9 @@ fn code(text: &str, columns: usize) -> impl IntoElement {
 
 impl Render for HostDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.state, State::Login) {
+            self.login.refresh_credentials(cx);
+        }
         let columns = ((window.viewport_size().width - px(88.)) / px(8.5)).clamp(6., 54.) as usize;
         let mut body = div().flex().flex_col().gap_2();
         let mut actions = div().flex().justify_end().gap_2().flex_wrap();
@@ -524,6 +536,17 @@ impl Render for HostDialog {
                     .child(mode(true, tr("通过跳板机", "Via Jump Host"), cx)),
             );
         }
+        let address_label = |address: &str| {
+            // Never obscure the identity of a host awaiting a trust decision.
+            if matches!(
+                self.state,
+                State::Confirm(_) | State::Done(Err(Failure::Changed { .. }))
+            ) {
+                address.to_owned()
+            } else {
+                crate::preferences::network::display_address(address)
+            }
+        };
         match &self.route {
             Route::Jump { .. } => {
                 body = body.child(
@@ -538,12 +561,12 @@ impl Render for HostDialog {
                         "2 / 2   目标主机 · 经跳板机",
                         "2 / 2   Destination via jump host",
                     )))
-                    .child(code(&hop.address, columns));
+                    .child(code(&address_label(&hop.address), columns));
             }
             Route::Direct => {}
         }
         if !matches!(self.state, State::Input) {
-            body = body.child(code(&self.address, columns));
+            body = body.child(code(&address_label(&self.address), columns));
         }
         let title = match &self.state {
             State::Input => {

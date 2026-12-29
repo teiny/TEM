@@ -290,7 +290,7 @@ impl BookmarkDialog {
                 let root = book.directory().to_owned();
                 cx.update(|cx| {
                     vault::activate(None, cx);
-                    preferences::activate(settings);
+                    preferences::imported(settings);
                     cx.set_global(Restored { root, owner });
                     cx.refresh_windows();
                 });

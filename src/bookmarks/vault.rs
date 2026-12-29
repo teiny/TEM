@@ -2,15 +2,17 @@
 //! and compare the current file for every edit, including credential removal.
 use super::vault_file::VaultFile;
 use anyhow::{Result, ensure};
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fmt::{self, Write},
     marker::PhantomData,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -88,16 +90,88 @@ struct Credential {
 
 type Records = BTreeMap<String, Credential>;
 
-struct Unlocked(Option<Arc<CredentialsVault>>);
+struct Unlocked {
+    vault: Arc<CredentialsVault>,
+    last_input: Cell<Instant>,
+    // Replacing or locking the vault cancels the old timer. The task itself
+    // must not retain a second reference to the unlocked vault.
+    _watch: Task<()>,
+}
 impl Global for Unlocked {}
+
+fn expired(idle: Duration, minutes: u32) -> bool {
+    minutes != 0 && idle >= Duration::from_secs(u64::from(minutes) * 60)
+}
+
+impl Unlocked {
+    fn expired(&self, now: Instant) -> bool {
+        expired(
+            now.saturating_duration_since(self.last_input.get()),
+            crate::preferences::network::current().lock_minutes,
+        )
+    }
+}
 
 pub(crate) fn active(cx: &App) -> Option<Arc<CredentialsVault>> {
     cx.try_global::<Unlocked>()
-        .and_then(|state| state.0.clone())
+        .filter(|state| !state.expired(Instant::now()))
+        .map(|state| Arc::clone(&state.vault))
+}
+
+fn lock(cx: &mut App) {
+    if cx.has_global::<Unlocked>() {
+        cx.remove_global::<Unlocked>();
+        cx.refresh_windows();
+    }
+}
+
+pub(crate) fn activity(cx: &mut App) {
+    activity_at(Instant::now(), cx);
+}
+
+fn activity_at(now: Instant, cx: &mut App) {
+    if let Some(state) = cx.try_global::<Unlocked>() {
+        // The first event after waking from sleep must never revive an expired key.
+        if state.expired(now) {
+            lock(cx);
+        } else {
+            state.last_input.set(now);
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn activity_after_idle_for_test(idle: Duration, cx: &mut App) {
+    activity_at(Instant::now() + idle, cx);
 }
 
 pub(crate) fn activate(store: Option<CredentialsVault>, cx: &mut App) {
-    cx.set_global(Unlocked(store.map(Arc::new)));
+    let Some(vault) = store else {
+        return lock(cx);
+    };
+    let watch = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let locked = cx.update(|cx| {
+                if cx
+                    .try_global::<Unlocked>()
+                    .is_none_or(|state| state.expired(Instant::now()))
+                {
+                    lock(cx);
+                    return true;
+                }
+                false
+            });
+            if locked {
+                break;
+            }
+        }
+    });
+    cx.set_global(Unlocked {
+        vault: Arc::new(vault),
+        last_input: Cell::new(Instant::now()),
+        _watch: watch,
+    });
 }
 
 impl CredentialsVault {
@@ -171,6 +245,16 @@ impl CredentialsVault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vault_lock_respects_disabled_and_exact_idle_boundary() {
+        for minutes in [5, 15, 30, 60] {
+            let timeout = Duration::from_secs(u64::from(minutes) * 60);
+            assert!(!expired(timeout - Duration::from_millis(1), minutes));
+            assert!(expired(timeout, minutes));
+            assert!(!expired(timeout, 0));
+        }
+    }
+
     #[test]
     fn saved_credentials_are_portable_and_scoped_and_can_be_forgotten() {
         let dir = tempfile::tempdir().unwrap();

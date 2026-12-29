@@ -9,6 +9,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) mod appearance;
+pub(crate) mod files;
+pub(crate) mod interaction;
+pub(crate) mod network;
+
 pub(crate) const FILE: &str = "settings.json";
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,7 +79,7 @@ pub(crate) enum LastTab {
     Welcome,
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub(crate) language: Language,
@@ -84,11 +89,28 @@ pub(crate) struct Settings {
     pub(crate) directory: String,
     pub(crate) exit: ExitPolicy,
     pub(crate) last_tab: LastTab,
+    pub(crate) appearance: appearance::Appearance,
+    pub(crate) interaction: interaction::Interaction,
+    pub(crate) network: network::Network,
+    pub(crate) files: files::Files,
+    pub(crate) restore_session: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<crate::workspace::session::Snapshot>,
 }
 
 impl Settings {
     // A migration can contain absolute paths from another operating system.
     pub(crate) fn validate_paths(&self) -> Result<()> {
+        ensure!(
+            self.session
+                .as_ref()
+                .is_none_or(|snapshot| self.restore_session && snapshot.valid()),
+            "Invalid session layout"
+        );
+        self.appearance.validate()?;
+        self.interaction.validate()?;
+        self.network.validate()?;
+        self.files.validate()?;
         for path in [&self.directory, &self.custom_shell] {
             if path.is_empty() {
                 continue;
@@ -125,10 +147,19 @@ impl Settings {
 
 thread_local! {
     static CURRENT: RefCell<Settings> = RefCell::default();
+    static IMPORTED_LAYOUT: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
 }
 
 pub(crate) fn current() -> Settings {
     CURRENT.with_borrow(Clone::clone)
+}
+
+pub(crate) fn interaction() -> interaction::Interaction {
+    CURRENT.with_borrow(|settings| settings.interaction)
+}
+
+pub(crate) fn appearance() -> appearance::Appearance {
+    CURRENT.with_borrow(|settings| settings.appearance.clone())
 }
 
 pub(crate) fn activate(settings: Settings) {
@@ -142,7 +173,7 @@ pub(crate) fn set_for_test(settings: Settings) {
 }
 
 #[cfg(not(all(test, windows)))]
-fn root() -> Result<PathBuf> {
+pub(crate) fn root() -> Result<PathBuf> {
     Ok(dirs::data_local_dir()
         .context("No local data directory")?
         .join("TEM"))
@@ -166,7 +197,19 @@ pub(crate) fn test_root(dir: Option<PathBuf>) {
     init();
 }
 
+// A confirmed restore takes precedence over the workspace that was open
+// during import. Leave the imported layout intact until the next launch.
+pub(crate) fn imported(settings: Settings) {
+    IMPORTED_LAYOUT.set(settings.session.is_some());
+    activate(settings);
+}
+
+pub(crate) fn pending_layout() -> bool {
+    IMPORTED_LAYOUT.get()
+}
+
 pub(crate) fn init() {
+    IMPORTED_LAYOUT.set(false);
     let settings = root().and_then(|dir| {
         let _lock = crate::profile::shared(&dir)?;
         read(&dir)
@@ -216,8 +259,14 @@ fn save(dir: &Path, settings: &Settings) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn set(settings: Settings) -> Result<()> {
+pub(crate) fn set(mut settings: Settings) -> Result<()> {
+    if !settings.restore_session {
+        settings.session = None;
+    }
     save(&root()?, &settings)?;
+    if !settings.restore_session {
+        IMPORTED_LAYOUT.set(false);
+    }
     activate(settings);
     Ok(())
 }
@@ -242,6 +291,7 @@ mod tests {
             directory: dir.display().to_string(),
             exit: ExitPolicy::Always,
             last_tab: LastTab::Welcome,
+            ..Settings::default()
         };
         save(dir, &configured)?;
         assert_eq!(read(dir)?, configured);

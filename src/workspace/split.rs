@@ -4,13 +4,14 @@ use gpui::{Bounds, Pixels, Size, px};
 
 const GAP: Pixels = px(5.);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum Axis {
     Right,
     Down,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) enum Tree {
     #[default]
     Leaf,
@@ -64,7 +65,16 @@ impl Axis {
 }
 
 impl Tree {
-    fn count(&self) -> usize {
+    pub(super) fn valid(&self) -> bool {
+        match self {
+            Self::Leaf => true,
+            Self::Split {
+                ratio, children, ..
+            } => *ratio > 0. && *ratio < 1. && children.iter().all(Tree::valid),
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
         match self {
             Self::Leaf => 1,
             Self::Split { children, .. } => children[0].count() + children[1].count(),

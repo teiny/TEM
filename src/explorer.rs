@@ -16,6 +16,7 @@ use gpui::{Context, PathPromptOptions, Task, Window};
 use crate::{
     Tem,
     i18n::tr,
+    preferences::files::{Files, Sort},
     ssh::{FileError, RemoteListing, valid_name},
 };
 
@@ -65,6 +66,9 @@ struct Entry {
     symlink: bool,
     transferable: bool,
     size: Option<u64>,
+    modified: Option<i64>,
+    permissions: Option<u32>,
+    hidden: bool,
     // Keep the original OS path even if its display name is lossy.
     local_target: Option<PathBuf>,
 }
@@ -75,6 +79,66 @@ struct Directory {
     skipped: usize,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct Order {
+    hide_hidden: bool,
+    sort: Sort,
+    descending: bool,
+}
+
+impl Order {
+    fn current() -> Self {
+        let files = Files::current();
+        Self {
+            hide_hidden: files.hide_hidden,
+            sort: files.sort,
+            descending: files.descending,
+        }
+    }
+
+    // Presentation only. Never filter the traversal of a selected folder.
+    fn arrange(self, mut directory: Directory) -> Directory {
+        if self.hide_hidden {
+            directory
+                .entries
+                .retain(|e| !e.hidden && !e.name.starts_with('.'));
+        }
+        if self.sort != Sort::Name || self.descending {
+            directory.entries.sort_by(|a, b| {
+                b.directory.cmp(&a.directory).then_with(|| {
+                    let order = match self.sort {
+                        Sort::Name => a.name.cmp(&b.name),
+                        Sort::Size => a.size.cmp(&b.size),
+                        Sort::Modified => a.modified.cmp(&b.modified),
+                    }
+                    .then_with(|| a.name.cmp(&b.name));
+                    if self.descending {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                })
+            });
+        }
+        directory
+    }
+}
+
+#[cfg(unix)]
+fn local_permissions(meta: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode()
+}
+
+#[cfg(windows)]
+fn local_permissions(meta: &fs::Metadata) -> u32 {
+    if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    }
+}
+
 fn local_directory(path: PathBuf) -> io::Result<Directory> {
     let mut entries = Vec::new();
     for file in fs::read_dir(&path)? {
@@ -83,11 +147,14 @@ fn local_directory(path: PathBuf) -> io::Result<Directory> {
         let directory = kind.is_dir();
         let symlink = kind.is_symlink();
         let name = file.file_name();
-        let metadata = if kind.is_file() || cfg!(windows) {
-            file.metadata().ok()
-        } else {
-            None
-        };
+        let metadata = file.metadata().ok();
+        #[cfg(windows)]
+        let hidden = metadata.as_ref().is_some_and(|meta| {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 2 != 0
+        });
+        #[cfg(not(windows))]
+        let hidden = false;
         // A lossy display label might identify a different local file or folder.
         let transferable =
             (directory || kind.is_file()) && !symlink && name.to_str().is_some_and(valid_name);
@@ -104,7 +171,21 @@ fn local_directory(path: PathBuf) -> io::Result<Directory> {
             directory,
             symlink,
             transferable,
-            size: metadata.filter(|_| kind.is_file()).map(|m| m.len()),
+            hidden,
+            size: metadata
+                .as_ref()
+                .filter(|_| kind.is_file())
+                .map(|m| m.len()),
+            modified: metadata.as_ref().and_then(|m| {
+                Some(
+                    m.modified()
+                        .ok()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs() as i64,
+                )
+            }),
+            permissions: metadata.as_ref().map(local_permissions),
             local_target: (directory || symlink).then(|| file.path()),
         });
     }
@@ -134,6 +215,9 @@ impl From<RemoteListing> for Directory {
                 directory: file.directory,
                 symlink: file.symlink,
                 size: file.size.filter(|_| file.regular),
+                modified: file.modified.map(i64::from),
+                permissions: file.permissions,
+                hidden: false,
             })
             .collect();
         Self {
@@ -206,6 +290,8 @@ fn remote_message(error: FileError) -> DirectoryMessage {
 
 #[derive(Default)]
 pub(super) struct Pane {
+    notice: Option<DirectoryMessage>,
+    loaded: Option<Order>,
     path: Option<Location>,
     entries: Rc<Vec<Entry>>,
     scroll: gpui::UniformListScrollHandle,
@@ -266,10 +352,13 @@ impl Tem {
             ..Default::default()
         };
 
+        let order = Order::current();
         let work = match path {
-            Location::Local(path) => cx
-                .background_executor()
-                .spawn(async move { local_directory(path).map_err(local_message) }),
+            Location::Local(path) => cx.background_executor().spawn(async move {
+                local_directory(path)
+                    .map(|d| order.arrange(d))
+                    .map_err(local_message)
+            }),
             Location::Remote(path) => {
                 let Some(remote) = self.remote.as_ref().filter(|r| r.active()) else {
                     return;
@@ -282,6 +371,7 @@ impl Tem {
                         .await
                         .unwrap_or(Err(FileError::Disconnected))
                         .map(Directory::from)
+                        .map(|d| order.arrange(d))
                         .map_err(remote_message)
                 })
             }
@@ -295,6 +385,7 @@ impl Tem {
                 pane.pending = None;
                 match result {
                     Ok(directory) => {
+                        pane.loaded = Some(order);
                         pane.path = Some(directory.path);
                         pane.entries = directory.entries.into();
                         pane.skipped = directory.skipped;
@@ -317,13 +408,15 @@ impl Tem {
         }
         let current = pane.path.clone();
         let path = current.unwrap_or_else(|| match side {
-            Side::Local => Location::Local(dirs::home_dir().unwrap_or_else(|| ".".into())),
+            Side::Local => Location::Local(Files::current().local_path()),
             Side::Remote => Location::Remote(
-                self.remote
-                    .as_ref()
-                    .map(|remote| remote.target.directory.as_str())
-                    .filter(|dir| !dir.is_empty())
-                    .unwrap_or(".")
+                Files::current()
+                    .remote_path(
+                        self.remote
+                            .as_ref()
+                            .map(|remote| remote.target.directory.as_str())
+                            .unwrap_or(""),
+                    )
                     .to_owned(),
             ),
         });
@@ -332,7 +425,21 @@ impl Tem {
 
     pub(super) fn remote_ready(&mut self, cx: &mut Context<Self>) {
         if self.files_open && self.remote.as_ref().is_some_and(|r| r.active()) {
-            self.refresh_files(Side::Remote, cx);
+            self.reopen_files(Side::Remote, cx);
+        }
+    }
+
+    pub(crate) fn files_activated(&mut self, cx: &mut Context<Self>) {
+        self.reopen_files(Side::Local, cx);
+        self.remote_ready(cx);
+    }
+
+    fn reopen_files(&mut self, side: Side, cx: &mut Context<Self>) {
+        if self.pane_mut(side).is_some_and(|pane| {
+            pane.pending.is_none()
+                && (!Files::current().manual_refresh || pane.loaded != Some(Order::current()))
+        }) {
+            self.refresh_files(side, cx);
         }
     }
 
@@ -355,11 +462,17 @@ impl Tem {
         if self.dialog_open() {
             return;
         }
+        self.set_files_open(!self.files_open, cx);
+        window.focus(&self.focus, cx);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    pub(crate) fn set_files_open(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.bookmarks = None;
-        self.files_open = !self.files_open;
+        self.files_open = visible;
         if self.files_open {
-            self.refresh_files(Side::Local, cx);
-            self.remote_ready(cx);
+            self.files_activated(cx);
         } else {
             self.local_files.pending = None;
             if let Some(remote) = &mut self.remote {
@@ -367,8 +480,6 @@ impl Tem {
                 remote.shell.close_files();
             }
         }
-        window.focus(&self.focus, cx);
-        window.invalidate_character_coordinates();
         cx.notify();
     }
 

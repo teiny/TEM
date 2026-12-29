@@ -363,6 +363,10 @@ async fn rejected_bookmark(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: L
 
 async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bool) {
     use crate::bookmarks::{Bookmark, JumpBookmark, LoginMode, vault::Scope};
+    use crate::preferences::{
+        self,
+        network::{Panel, Title},
+    };
     use crate::ssh::auth_tests::routing::{TARGET, desktop_jump};
     let press = |cx: &mut AsyncApp, key: &'static str| {
         AnyWindowHandle::from(handle)
@@ -375,6 +379,17 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
     let frame = || executor.timer(Duration::from_millis(70));
     let dir = tempfile::tempdir().unwrap();
     let server = desktop_jump();
+    let original = preferences::current();
+    let mut settings = original.clone();
+    settings.network.hide_address = true;
+    settings.network.title = Title::Bookmark;
+    settings.network.lock_minutes = 5;
+    settings.network.panel = if bookmarked {
+        Panel::Files
+    } else {
+        Panel::Collapse
+    };
+    preferences::set_for_test(settings);
     if bookmarked {
         let path = dir.path().join("credentials.temvault");
         let user = server.username;
@@ -402,6 +417,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
                 tem.bookmark_test_root = Some(dir.path().to_owned());
                 let bookmark = Bookmark {
                     name: "jump".into(),
+                    group: "build".into(),
                     address: TARGET.into(),
                     username: user.into(),
                     directory: "/srv".into(),
@@ -425,6 +441,9 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
             })
             .unwrap();
     } else {
+        handle
+            .update(cx, |tem, _, cx| tem.set_files_open(true, cx))
+            .unwrap();
         press(cx, "ctrl-shift-h");
     }
     frame().await;
@@ -501,16 +520,34 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
             assert!(remote.active() && tem.focus.is_focused(w));
             assert_eq!(remote.target.address, TARGET);
             assert_eq!(remote.target.via.as_ref().unwrap().address, server.address);
+            assert!(!remote.status().contains(TARGET));
+            assert!(!remote.status().contains(&server.address));
+            assert_eq!(tem.files_open, bookmarked);
+            if bookmarked {
+                assert_eq!(remote.title(), "jump");
+                let saved = remote.target.bookmark().unwrap();
+                assert_eq!(saved.group, "build");
+                assert_eq!(saved.jump.unwrap().address, server.address);
+                vault::activity_after_idle_for_test(Duration::from_secs(301), cx);
+                assert!(vault::active(cx).is_none());
+                assert!(remote.active());
+            } else {
+                assert!(remote.target.bookmark().is_none());
+                assert_eq!(remote.title(), format!("{}@••••", server.username));
+            }
             assert!(tem.host_dialog.is_none());
             assert!(visible(tem).contains("SESSION-1"));
             assert!(matches!(dialog.read(cx).route, Route::Direct));
         })
         .unwrap();
+    preferences::set_for_test(original);
     if bookmarked {
         println!(
             "Saved jump and destination credentials connected with only first-use host checks"
         );
-        cx.update(|cx| vault::activate(None, cx));
+        handle
+            .update(cx, |tem, _, cx| tem.set_files_open(false, cx))
+            .unwrap();
     } else {
         crate::ports::desktop_test::exercise(handle, cx).await;
     }

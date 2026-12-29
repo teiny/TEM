@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use super::FileError;
+use crate::preferences::files::Conflict;
 
 const CHUNK: usize = 32 * 1024;
 
@@ -33,6 +34,9 @@ pub(crate) enum Direction {
 }
 
 pub(crate) struct Batch {
+    /// Map a single remote file to a fixed, private plain-text filename.
+    pub document: bool,
+    pub conflict: Conflict,
     pub direction: Direction,
     pub local: PathBuf,
     pub remote: String,
@@ -46,8 +50,17 @@ pub(crate) struct Batch {
     pub verify: Option<[u8; 32]>,
 }
 
+impl Batch {
+    pub const DOCUMENT: &'static str = "document.txt";
+    pub const TEXT_LIMIT: u64 = 2 * 1024 * 1024;
+}
+
 #[derive(Debug)]
 pub(crate) enum TransferEvent {
+    Renamed {
+        index: usize,
+        path: String,
+    },
     Discovered {
         index: usize,
         path: String,
@@ -220,6 +233,13 @@ impl Item<'_> {
     }
 
     async fn confirm(&self) -> Result<(), TransferError> {
+        match self.batch.conflict {
+            Conflict::Overwrite => return Ok(()),
+            Conflict::Skip => return Err(TransferError::Exists),
+            // The new name appeared between the probe and opening the source.
+            Conflict::Rename => return Err(TransferError::Changed),
+            Conflict::Ask => {}
+        }
         let (reply, decision) = async_channel::bounded(1);
         self.events
             .send(TransferEvent::Conflict {
@@ -294,6 +314,9 @@ impl Item<'_> {
                         buffer.resize(CHUNK, 0);
                         let count = local.read(&mut buffer).await?;
                         if count > 0 {
+                            if self.batch.document && offset + count as u64 > Batch::TEXT_LIMIT {
+                                return Err(TransferError::TooLarge);
+                            }
                             self.client
                                 .write(handle, offset, buffer[..count].to_vec())
                                 .await?;
@@ -311,6 +334,9 @@ impl Item<'_> {
                         };
                         if data.len() > CHUNK || (data.is_empty() && total != Some(offset)) {
                             return Err(TransferError::Other);
+                        }
+                        if self.batch.document && offset + data.len() as u64 > Batch::TEXT_LIMIT {
+                            return Err(TransferError::TooLarge);
                         }
                         local.write_all(&data).await?;
                         digest.update(&data);
@@ -383,10 +409,15 @@ impl Item<'_> {
 
     async fn upload(&self, local: &Path, base: &str, remote: &str) -> Result<(), TransferError> {
         let (mut input, len) = Self::open_local(local).await?;
+        if self.batch.document && len > Batch::TEXT_LIMIT {
+            return Err(TransferError::TooLarge);
+        }
         let total = Some(len);
         let original = self.remote_target(remote).await?;
         if original.is_some() {
-            if !self.posix_rename {
+            if !self.posix_rename
+                && matches!(self.batch.conflict, Conflict::Ask | Conflict::Overwrite)
+            {
                 return Err(TransferError::Unsupported);
             }
             self.confirm().await?;
@@ -455,6 +486,9 @@ impl Item<'_> {
     ) -> Result<(), TransferError> {
         let original = local_stamp(fs::symlink_metadata(&local).await)?;
         let attrs = self.client.lstat(remote).await?.attrs;
+        if self.batch.document && attrs.size.is_some_and(|n| n > Batch::TEXT_LIMIT) {
+            return Err(TransferError::TooLarge);
+        }
         if !attrs.is_regular() {
             return Err(TransferError::NotFile);
         }

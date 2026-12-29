@@ -2,6 +2,46 @@ use super::*;
 use gpui::{px, size};
 
 #[test]
+fn display_order_preserves_folders_and_keeps_hidden_filter_out_of_transfers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("folder")).unwrap();
+    for (name, len) in [("alpha", 3), ("beta", 5), (".dot", 9)] {
+        fs::write(root.join(name), vec![0; len]).unwrap();
+    }
+    let listing = local_directory(root.to_owned()).unwrap();
+    assert_eq!(listing.entries.len(), 4);
+    let order = Order {
+        sort: Sort::Size,
+        descending: true,
+        hide_hidden: true,
+    };
+    let mut sorted = order.arrange(listing);
+    let names = |d: &Directory| d.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&sorted), ["folder", "beta", "alpha"]);
+    sorted.entries[1].modified = Some(3);
+    sorted.entries[2].modified = Some(5);
+    let by_time = Order {
+        sort: Sort::Modified,
+        ..order
+    }
+    .arrange(sorted);
+    assert_eq!(names(&by_time), ["folder", "alpha", "beta"]);
+    assert_eq!(local_directory(root.to_owned()).unwrap().entries.len(), 4);
+}
+
+#[test]
+fn fixed_units_use_binary_steps_and_distinguish_nonempty_files() {
+    use crate::preferences::files::SizeUnit;
+    use view::formatted_size;
+    assert_eq!(formatted_size(1024, SizeUnit::Auto), "1.0 KB");
+    assert_eq!(formatted_size(1024, SizeUnit::Bytes), "1024 B");
+    assert_eq!(formatted_size(1536, SizeUnit::Kb), "1.50 KB");
+    assert_eq!(formatted_size(1048576, SizeUnit::Mb), "1.00 MB");
+    assert_eq!(formatted_size(1, SizeUnit::Gb), "<0.01 GB");
+}
+
+#[test]
 fn local_listing_preserves_names_and_reports_access_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -38,6 +78,9 @@ fn selection_includes_folders_and_files_but_skips_links_and_special_entries() {
                     symlink: i == 3,
                     transferable: i != 3 && i != 5,
                     size: None,
+                    hidden: false,
+                    modified: None,
+                    permissions: None,
                     local_target: None,
                 })
                 .collect(),

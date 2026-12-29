@@ -27,6 +27,29 @@ fn discovered(index: usize, path: &str, directory: bool) -> TransferEvent {
 }
 
 #[test]
+fn verifying_auto_renamed_file_reads_the_actual_destination() {
+    let mut queue = queue();
+    queue.apply(
+        TransferEvent::Renamed {
+            index: 0,
+            path: "0 (1)".into(),
+        },
+        None,
+    );
+    queue.apply(
+        TransferEvent::Committing {
+            index: 0,
+            digest: [42; 32],
+        },
+        None,
+    );
+    queue.stop();
+    let verify = queue.single(0, Recovery::Verify).unwrap();
+    assert_eq!(verify.names, ["0 (1)"]);
+    assert_eq!(queue.items[0].path, "0");
+}
+
+#[test]
 fn mixed_selection_marks_only_selected_folders_and_keeps_root_indices() {
     let mut queue = queue();
     queue.items[1] = Item::queued("资料".into(), true, Some(4096));

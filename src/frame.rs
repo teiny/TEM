@@ -1,4 +1,5 @@
 //! Client-drawn window chrome. Keep the terminal canvas and its input bounds inside the frame.
+use crate::appearance::{px, rgb};
 use crate::{
     Page, Tem,
     explorer::{Hint, Icon, Layout, icon},
@@ -7,7 +8,7 @@ use crate::{
 };
 use gpui::{
     Bounds, Context, Div, MouseButton, Pixels, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowOptions, div, point, prelude::*, px, rgb,
+    WindowControlArea, WindowDecorations, WindowOptions, div, point, prelude::*,
 };
 
 mod resize;
@@ -144,7 +145,7 @@ impl Tem {
         let title = match &self.remote {
             None => tr("连接到 SSH 主机", "Connect to SSH Host").to_owned(),
             Some(remote) if remote.ended() => tr("重新连接 SSH", "Reconnect SSH").to_owned(),
-            Some(remote) => format!("{}@{}", remote.target.username, remote.target.address),
+            Some(remote) => remote.title(),
         };
         let enabled = can_connect && !self.dialog_open();
         let field = if enabled { div() } else { drag_region() };
@@ -257,7 +258,7 @@ impl Tem {
                                 .child(icon(
                                     Icon::Sidebar,
                                     19.,
-                                    if self.sidebar_open() { 0xffffff } else { MUTED },
+                                    if self.sidebar_open() { 0xf0f0f0 } else { MUTED },
                                 )),
                         )
                     })
@@ -267,6 +268,7 @@ impl Tem {
 
     pub(crate) fn frame(&self, body: Div, window: &Window, cx: &Context<Self>) -> Div {
         let root = div()
+            .opacity(crate::preferences::appearance().opacity as f32 / 100.)
             .relative()
             .size_full()
             .when(cfg!(windows), |d| d.font_family("Segoe UI"))

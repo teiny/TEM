@@ -2,13 +2,15 @@ use super::{
     Pane, Side,
     icons::{Icon, icon},
 };
+use crate::appearance::{px, rgb};
 use crate::{
     PADDING, Page, Tem,
     frame::{self, ACCENT, BORDER, CHROME, FOREGROUND, MUTED, STATUS_HEIGHT},
     i18n::tr,
+    preferences::files::{Files, SizeUnit},
     screen::{BACKGROUND, GridSize},
 };
-use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, px, rgb, uniform_list};
+use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, uniform_list};
 use std::rc::Rc;
 
 const RAIL: f32 = 48.;
@@ -161,6 +163,25 @@ fn activity(id: &'static str, kind: Icon, label: &'static str, active: bool) -> 
 }
 
 pub(super) fn size_label(bytes: u64) -> String {
+    formatted_size(bytes, Files::current().unit)
+}
+
+pub(super) fn formatted_size(bytes: u64, unit: SizeUnit) -> String {
+    let fixed = match unit {
+        SizeUnit::Bytes => return format!("{bytes} B"),
+        SizeUnit::Kb => Some((1024., "KB")),
+        SizeUnit::Mb => Some((1048576., "MB")),
+        SizeUnit::Gb => Some((1073741824., "GB")),
+        SizeUnit::Auto => None,
+    };
+    if let Some((scale, label)) = fixed {
+        let value = bytes as f64 / scale;
+        return if bytes > 0 && value < 0.01 {
+            format!("<0.01 {label}")
+        } else {
+            format!("{value:.2} {label}")
+        };
+    }
     if bytes < 1024 {
         return format!("{bytes} B");
     }
@@ -210,6 +231,8 @@ fn folder_checkbox(selected: bool) -> Stateful<Div> {
 }
 
 fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
+    let files = Files::current();
+    let details = files.modified || files.permissions;
     let entries = pane.entries.clone();
     let selected = pane.selected.clone();
     let view = cx.weak_entity();
@@ -238,7 +261,7 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                 let click = |checkbox: bool| {
                     let view = view.clone();
                     let listing = entries.clone();
-                    move |event: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                    move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
                         if checkbox {
                             cx.stop_propagation();
                         }
@@ -255,6 +278,12 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                             if additive || modifiers.shift {
                                 pane.select(index, additive, modifiers.shift);
                                 cx.notify();
+                            } else if side == Side::Remote
+                                && event.click_count() == 2
+                                && listing[index].transferable
+                                && !listing[index].directory
+                            {
+                                tem.remote_file(index, window, cx);
                             } else {
                                 tem.activate_entry(side, index, cx);
                             }
@@ -263,7 +292,7 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                 };
                 div()
                     .id(("file", index))
-                    .h(px(24.))
+                    .h(px(if details { 40. } else { 24. }))
                     .w_full()
                     .flex()
                     .items_center()
@@ -281,22 +310,68 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                         div()
                             .min_w_0()
                             .flex_1()
-                            .truncate()
-                            .text_ellipsis_middle()
-                            .child(entry.name.clone()),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_ellipsis_middle()
+                                    .child(entry.name.clone()),
+                            )
+                            .when(details, |d| {
+                                let mut metadata = Vec::new();
+                                if files.modified {
+                                    metadata.push(
+                                        entry
+                                            .modified
+                                            .and_then(|t| {
+                                                time::OffsetDateTime::from_unix_timestamp(t).ok()
+                                            })
+                                            .map(|t| {
+                                                format!(
+                                                    "{} {:02}:{:02}",
+                                                    t.date(),
+                                                    t.hour(),
+                                                    t.minute()
+                                                )
+                                            })
+                                            .unwrap_or_else(|| "—".into()),
+                                    );
+                                }
+                                if files.permissions {
+                                    metadata.push(match entry.permissions {
+                                        None => "—".into(),
+                                        Some(mode) if cfg!(windows) && side == Side::Local => {
+                                            if mode & 0o200 != 0 {
+                                                "RW".into()
+                                            } else {
+                                                "R".into()
+                                            }
+                                        }
+                                        Some(mode) => format!("{:04o}", mode & 0o7777),
+                                    });
+                                }
+                                d.child(
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .text_size(px(11.))
+                                        .truncate()
+                                        .child(metadata.join("   ")),
+                                )
+                            }),
                     )
                     .when(entry.directory && entry.transferable, |d| {
                         d.child(folder_checkbox(active).on_click(click(true)))
                     })
                     .when_some(
-                        entry.size.filter(|_| !entry.directory && !entry.symlink),
+                        entry
+                            .size
+                            .filter(|_| !files.hide_size && !entry.directory && !entry.symlink),
                         |d, size| {
                             d.child(
                                 div()
                                     .flex_none()
                                     .text_color(rgb(MUTED))
                                     .text_size(px(11.))
-                                    .child(size_label(size)),
+                                    .child(formatted_size(size, files.unit)),
                             )
                         },
                     )
@@ -339,7 +414,7 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                     };
                     pane.folded = !pane.folded;
                     if !pane.folded && pane.pending.is_none() {
-                        tem.refresh_files(side, cx);
+                        tem.reopen_files(side, cx);
                     }
                     cx.notify();
                 }))
@@ -389,6 +464,12 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
     if pane.folded {
         return panel.flex_none().child(header);
     }
+    let panel = panel.when(!local, |d| {
+        d.drag_over::<gpui::ExternalPaths>(|s, _, _, _| s.bg(rgb(0x094771)))
+            .on_drop(cx.listener(|tem, paths: &gpui::ExternalPaths, window, cx| {
+                tem.drop_files(&paths.0, window, cx)
+            }))
+    });
     if local {
         header = header.child(
             button(
@@ -400,6 +481,33 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
         );
     }
     let path = pane.path.as_ref();
+    if let Some(super::Location::Remote(folder)) = path.filter(|_| pane.loaded.is_some()) {
+        let folder = folder.clone();
+        let selected = folder == Files::current().remote;
+        header = header.child(
+            button(
+                "default-remote",
+                if selected {
+                    Icon::Check
+                } else {
+                    Icon::Bookmark
+                },
+                tr("设为远程默认目录", "Set as default remote folder"),
+            )
+            .on_click(cx.listener(move |tem, _, _, cx| {
+                let mut settings = crate::preferences::current();
+                settings.files.remote = folder.clone();
+                if crate::preferences::set(settings).is_err() {
+                    if let Some(pane) = tem.pane_mut(Side::Remote) {
+                        pane.notice = Some(("未能保存目录。", "Could not save the folder."));
+                    }
+                } else {
+                    cx.refresh_windows();
+                }
+                cx.notify();
+            })),
+        );
+    }
     if path.and_then(|p| p.parent()).is_some() {
         header = header.child(
             button("up", Icon::Up, tr("上级目录", "Go Up One Level"))
@@ -420,6 +528,9 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
     let panel = panel
         .flex_1()
         .child(header)
+        .when_some(pane.notice, |d, (zh, en)| {
+            d.child(note(tr(zh, en)).text_color(rgb(0xe7b777)))
+        })
         .when_some(path, |d, p| {
             let full = p.label();
             d.child(
@@ -549,7 +660,7 @@ impl Tem {
                     .bg(rgb(BACKGROUND))
                     .border_t_1()
                     .border_color(rgb(ACCENT))
-                    .text_color(rgb(0xffffff))
+                    .text_color(rgb(FOREGROUND))
                     .text_size(px(13.))
                     .child(icon(Icon::Terminal, 16., 0x75beff))
                     .child(div().truncate().child(name.to_owned())),

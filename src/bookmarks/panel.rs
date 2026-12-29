@@ -103,7 +103,7 @@ impl BookmarkDialog {
                     .child(
                         div()
                             .truncate()
-                            .child(row.title(self.book.as_ref().unwrap()).to_owned()),
+                            .child(row.display_title(self.book.as_ref().unwrap())),
                     )
                     .child(
                         tool("dismiss-actions", Icon::Close, tr("收起", "Dismiss")).on_click(
@@ -181,12 +181,13 @@ impl BookmarkDialog {
         let row = *self.results.get(index)?;
         let book = self.book.as_ref()?;
         let group = row.group(book);
-        let label = row.title(book).to_owned();
+        let label = row.display_title(book);
+        let settings = crate::preferences::network::current();
         let (level, tooltip, subtitle) = match row {
             Row::Group(_) => (group.matches('/').count(), group.to_owned(), None),
             Row::Host(i) => {
                 let item = &book.items()[i];
-                let target = format!("{}@{}", item.username, item.address);
+                let target = format!("{}@{}", item.username, settings.address(&item.address));
                 (
                     group.split_terminator('/').count(),
                     format!("{}\n{target}", tree::under(group, &label)),
@@ -203,8 +204,9 @@ impl BookmarkDialog {
         let drag = DragRow {
             owner: view.entity_id(),
             row,
-            label: label.clone(),
+            label: row.title(book).to_owned(),
         };
+        let drag_preview = label.clone();
         let mut line = div()
             .id(("bookmark", index))
             .flex()
@@ -220,12 +222,21 @@ impl BookmarkDialog {
             .on_mouse_down(MouseButton::Right, move |_, w, cx| {
                 let _ = right.update(cx, |this, cx| this.open_menu(row, w, cx));
             })
-            .on_drag(drag, |drag, _, _, cx| cx.new(|_| Hint(drag.label.clone())))
+            .on_drag(drag, move |_, _, _, cx| {
+                cx.new(|_| Hint(drag_preview.clone()))
+            })
             .tooltip(move |_, cx| cx.new(|_| Hint(tooltip.clone())).into())
             .on_click(move |event, w, cx| {
-                if event.click_count() == 1 {
+                if row.activates(event.click_count(), settings.double_click) {
                     let _ = action.update(cx, |this, cx| {
                         this.activate(row, LoginMode::Automatic, w, cx)
+                    });
+                } else if event.click_count() == 1 {
+                    let _ = action.update(cx, |this, cx| {
+                        this.select(row);
+                        this.menu = None;
+                        w.focus(&this.focus, cx);
+                        cx.notify();
                     });
                 }
             });

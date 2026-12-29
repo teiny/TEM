@@ -27,6 +27,7 @@ impl Workspace {
         }
         let active = self.has_remote_work(cx);
         if !needs_confirmation(preferences::current().exit, active) {
+            self.save_session(cx);
             return true;
         }
         let detail = if active {
@@ -54,7 +55,12 @@ impl Workspace {
         cx.spawn_in(window, async move |owner, cx| {
             let quit = matches!(answer.await, Ok(1));
             let _ = cx.update(|window, cx| {
-                let _ = owner.update(cx, |ws, _| ws.confirming_exit = false);
+                let _ = owner.update(cx, |ws, cx| {
+                    ws.confirming_exit = false;
+                    if quit {
+                        ws.save_session(cx);
+                    }
+                });
                 if quit {
                     window.remove_window();
                 }

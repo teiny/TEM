@@ -240,10 +240,10 @@ impl Render for BookmarkDialog {
             Mode::Remove(row) => {
                 let book = self.book.as_ref().unwrap();
                 let text = match row {
-                    Row::Host(i) => format!("{}@{}", book.items()[i].username, book.items()[i].address),
+                    Row::Host(i) => format!("{}@{}", book.items()[i].username, crate::preferences::network::display_address(&book.items()[i].address)),
                     Row::Group(_) => row.group(book).to_owned(),
                 };
-                let name = row.title(book);
+                let name = row.display_title(book);
                 (
                     tr("确认删除", "Confirm Deletion"),
                     div().child(tr(format!("确定删除“{name}”？"), format!("Delete “{name}”?"))).child(div().text_color(rgb(MUTED)).child(text)).child(

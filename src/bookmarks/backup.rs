@@ -114,12 +114,13 @@ impl BookmarkDialog {
             format!("{source} · 新增 {items} 台主机、{groups} 个分组，重复 {duplicates}，跳过 {skipped}。"),
             format!("{source} · {items} new hosts, {groups} new groups, {duplicates} duplicates, {skipped} skipped."),
         ));
+        let network = crate::preferences::network::current();
         for item in p.items.iter().take(6) {
             panel = panel.child(div().truncate().child(format!(
                 "{}  {}@{}",
-                tree::under(&item.group, &item.name),
+                tree::under(&item.group, &network.name(&item.name, &item.address)),
                 item.username,
-                item.address
+                network.address(&item.address)
             )));
         }
         panel.child(div().text_color(rgb(MUTED)).child(if p.electerm {

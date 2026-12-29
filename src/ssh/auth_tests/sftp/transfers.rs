@@ -4,6 +4,8 @@ use std::{fs, path::Path};
 
 pub(super) fn batch(direction: Direction, local: &Path, names: &[&str]) -> Batch {
     Batch {
+        document: false,
+        conflict: Default::default(),
         direction,
         local: local.to_owned(),
         remote: "/".into(),
@@ -40,7 +42,8 @@ pub(super) async fn check_results(
                 assert!(!finished[index] && !committing[index]);
                 committing[index] = true;
             }
-            TransferEvent::Discovered { .. }
+            TransferEvent::Renamed { .. }
+            | TransferEvent::Discovered { .. }
             | TransferEvent::Conflict { .. }
             | TransferEvent::Verifying { .. } => {
                 panic!("unexpected transfer event {event:?}")
@@ -214,6 +217,83 @@ async fn existing_files_are_preserved_and_cancelling_leaves_no_partial_upload() 
 
 const NAME: &str = "read me.txt";
 const TARGET: &str = "/read me.txt";
+
+#[tokio::test]
+async fn file_conflict_settings_apply_in_both_directions() {
+    use crate::preferences::files::Conflict;
+    timeout(Duration::from_secs(20), async {
+        let dir=tempfile::tempdir().unwrap();
+        let server=Fixture::new(&dir,&key()).await;
+        server.trust();
+        let tree=Tree::new();
+        let files=tree.files.clone();
+        let (shell,events,session)=server.shell(Terminal::Echo(1),Service::Browse(tree)).await;
+        assert!(matches!(events.recv().await.unwrap(),ShellEvent::Ready));
+        let file=dir.path().join(NAME);
+        fs::write(&file,b"mine").unwrap();
+        for direction in [Direction::Upload,Direction::Download] {
+            for conflict in [Conflict::Skip,Conflict::Rename] {
+                let (updates,_keep)=shell.transfer(Batch{
+                    conflict,
+                    ..batch(direction,dir.path(),&[NAME])
+                }).unwrap();
+                if conflict==Conflict::Rename {
+                    assert!(matches!(updates.recv().await.unwrap(),TransferEvent::Renamed{index:0,path} if path=="read me (1).txt"));
+                    check_results(updates,&[Ok(if direction==Direction::Upload {4}else{13})]).await;
+                } else {
+                    check_results(updates,&[Err(TransferError::Exists)]).await;
+                }
+                assert_eq!(fs::read(&file).unwrap(),b"mine");
+                assert_eq!(files.lock().unwrap()[TARGET],b"hello, world!");
+            }
+        }
+        assert_eq!(fs::read(dir.path().join("read me (1).txt")).unwrap(),b"hello, world!");
+        assert_eq!(files.lock().unwrap()["/read me (1).txt"],b"mine");
+        for direction in [Direction::Upload,Direction::Download] {
+            fs::write(&file,if direction==Direction::Upload {b"mine"} else {b"test"}).unwrap();
+            let (updates,_keep)=shell.transfer(Batch{
+                conflict:Conflict::Overwrite,
+                ..batch(direction,dir.path(),&[NAME])
+            }).unwrap();
+            check_results(updates,&[Ok(4)]).await;
+            assert_eq!(fs::read(&file).unwrap(),b"mine");
+            assert_eq!(files.lock().unwrap()[TARGET],b"mine");
+        }
+        drop(shell);
+        let _=session.await;
+    }).await.expect("file policy stalled for a decision");
+}
+
+#[tokio::test]
+async fn text_edit_uses_a_fixed_private_filename_and_confirms_upload() {
+    timeout(Duration::from_secs(20), async {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Fixture::new(&dir, &key()).await;
+        server.trust();
+        let tree = Tree::new();
+        let files = tree.files.clone();
+        let (shell, events, session) = server.shell(Terminal::Echo(1), Service::Browse(tree)).await;
+        assert!(matches!(events.recv().await.unwrap(), ShellEvent::Ready));
+        let request = |direction| Batch {
+            document: true,
+            ..batch(direction, dir.path(), &[NAME])
+        };
+        let (updates, _keep) = shell.transfer(request(Direction::Download)).unwrap();
+        check_results(updates, &[Ok(13)]).await;
+        assert!(!dir.path().join(NAME).exists());
+        let file = dir.path().join(Batch::DOCUMENT);
+        assert_eq!(fs::read(&file).unwrap(), b"hello, world!");
+        fs::write(&file, b"edited").unwrap();
+        let (updates, _keep) = shell.transfer(request(Direction::Upload)).unwrap();
+        conflict(&updates).await.send(true).await.unwrap();
+        check_results(updates, &[Ok(6)]).await;
+        assert_eq!(files.lock().unwrap()[TARGET], b"edited");
+        drop(shell);
+        let _ = session.await;
+    })
+    .await
+    .expect("editing a temporary copy stalled");
+}
 
 #[tokio::test]
 async fn cancelled_overwrites_keep_the_original_and_require_new_consent() {

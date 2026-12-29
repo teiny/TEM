@@ -154,6 +154,133 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
         handle.update(cx, |_, _, _| ()).is_err(),
         "last tab did not exit"
     );
+    // Exercise a real ConPTY under non-default font metrics and restore a
+    // split tab after closing the window. Use an isolated, temporary profile.
+    use preferences::appearance::{Appearance, Scheme, Theme};
+    let host = tabs::saved_host(true).await;
+    preferences::test_root(Some(host.dir.path().to_owned()));
+    let id = super::super::session::reference(&host.bookmark).unwrap();
+    let mut book = crate::bookmarks::Book::open(host.dir.path().join("bookmarks.json")).unwrap();
+    book.save(None, host.bookmark).unwrap();
+    preferences::set(Settings {
+        startup: Startup::Terminal,
+        restore_session: true,
+        appearance: Appearance {
+            size: 20,
+            line_height: 150,
+            zoom: 120,
+            opacity: 90,
+            font: "Missing TEM Test Font".into(),
+            theme: Theme::Light,
+            scheme: Scheme::Dracula,
+            ..Default::default()
+        },
+        ..Settings::default()
+    })
+    .unwrap();
+    let handle = cx
+        .open_window(frame::options("TEM · Zoom", bounds), |w, cx| {
+            cx.new(|cx| Workspace::new(w, cx))
+        })
+        .await
+        .unwrap();
+    wait(
+        handle,
+        cx,
+        |tem| visible(tem).contains("PS "),
+        "scaled terminal",
+    )
+    .await;
+    handle
+        .update(cx, |ws, w, cx| {
+            assert_eq!(crate::screen::cell_h(), 36.);
+            assert_eq!(crate::appearance::face(), "Consolas");
+            assert_ne!(crate::appearance::rgb(0x1f1f1f), gpui::rgb(0x1f1f1f));
+            assert_eq!(preferences::appearance().scheme.palette().bg, 0x282a36);
+            ws.tabs[0].current().update(cx, |tem, cx| {
+                let caret = tem.screen.caret(tem.bounds);
+                assert_eq!(caret.size.height, px(36.));
+                tem.replace_and_mark_text_in_range(None, "zhongwen", None, w, cx);
+                tem.replace_text_in_range(None, "echo 中文缩放", w, cx);
+            });
+        })
+        .unwrap();
+    press(handle, cx, "enter").await;
+    wait(
+        handle,
+        cx,
+        |tem| visible(tem).matches("中文缩放").count() >= 2,
+        "scaled IME echo",
+    )
+    .await;
+    press(handle, cx, "ctrl-shift-t").await;
+    press(handle, cx, "ctrl-shift-d").await;
+    handle
+        .update(cx, |ws, w, cx| {
+            assert_eq!(ws.tabs[1].focused, 1);
+            // Leave an inactive bookmarked pane to resume on first focus.
+            ws.tabs[0]
+                .current()
+                .update(cx, |tem, _| tem.resume = Some(id));
+            ws.request_exit(w, cx);
+        })
+        .unwrap();
+    preferences::init();
+    let handle = cx
+        .open_window(frame::options("TEM · Restore", bounds), |w, cx| {
+            cx.new(|cx| Workspace::new(w, cx))
+        })
+        .await
+        .unwrap();
+    handle
+        .update(cx, |ws, w, cx| {
+            assert_eq!(
+                (
+                    ws.active,
+                    ws.tabs.len(),
+                    ws.tabs[1].panes.len(),
+                    ws.tabs[1].focused
+                ),
+                (1, 2, 2, 1)
+            );
+            let pending = ws.tabs[0].current().read(cx);
+            assert!(!visible(pending).contains("中文缩放"));
+            assert!(
+                pending.host_dialog.is_none()
+                    && pending.remote.is_none()
+                    && pending.resume == Some(id)
+            );
+            assert_eq!(w.rem_size(), crate::appearance::px(16.));
+        })
+        .unwrap();
+    press(handle, cx, "ctrl-tab").await;
+    wait(
+        handle,
+        cx,
+        |tem| tem.remote.is_some() && visible(tem).contains("SESSION-3"),
+        "resumed bookmark",
+    )
+    .await;
+    let before = handle
+        .update(cx, |ws, w, cx| ws.tabs[0].current().read(cx).layout(w).grid)
+        .unwrap();
+    preferences::set(Settings::default()).unwrap();
+    cx.update(|cx| cx.refresh_windows());
+    wait(
+        handle,
+        cx,
+        |tem| {
+            let grid = tem.grid;
+            grid != before && visible(tem).contains(&format!("SIZE-{}x{}", grid.cols, grid.rows))
+        },
+        "live SSH size after font and zoom reset",
+    )
+    .await;
+    handle.update(cx, |_, w, _| w.remove_window()).unwrap();
+    host.stopped
+        .recv()
+        .await
+        .expect("resumed connection leaked");
     preferences::test_root(None);
     println!("Welcome, settings gear, Ctrl+comma, IME, CMD, last tab and terminal focus OK");
 }

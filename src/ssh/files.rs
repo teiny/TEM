@@ -27,6 +27,8 @@ pub(crate) struct RemoteEntry {
     pub regular: bool,
     pub symlink: bool,
     pub size: Option<u64>,
+    pub modified: Option<u32>,
+    pub permissions: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +336,8 @@ pub(super) async fn read_directory(
                 regular: attrs.is_regular(),
                 symlink: attrs.is_symlink(),
                 size: attrs.size,
+                modified: attrs.mtime,
+                permissions: attrs.permissions,
             });
         }
         tokio::task::yield_now().await;

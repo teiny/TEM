@@ -248,7 +248,7 @@ impl Ports {
                             .child(value[..selected.start].to_owned()),
                     )
                     .when(active && selected.is_empty(), |d| {
-                        d.child(div().flex_none().w(px(1.)).h(px(16.)).bg(rgb(0xffffff)))
+                        d.child(div().flex_none().w(px(1.)).h(px(16.)).bg(rgb(0xf0f0f0)))
                     })
                     .when(!selected.is_empty(), |d| {
                         d.child(

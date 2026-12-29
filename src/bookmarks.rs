@@ -12,6 +12,7 @@ mod tree;
 pub(crate) mod vault;
 pub(crate) mod vault_file;
 
+use crate::appearance::{px, rgb};
 use crate::{
     Tem,
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
@@ -20,13 +21,11 @@ use crate::{
 };
 use gpui::{
     Context, Div, Entity, FocusHandle, KeyDownEvent, PathPromptOptions, ScrollStrategy, Stateful,
-    Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
-    uniform_list,
+    Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, rgba, uniform_list,
 };
 use input::{Cursor, Field};
 use std::collections::HashSet;
-use store::Book;
-pub(crate) use store::{Bookmark, JumpBookmark, local_key_path};
+pub(crate) use store::{Book, Bookmark, JumpBookmark, local_key_path};
 use tree::Row;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -418,6 +417,6 @@ fn colored_button(label: &'static str, base: u32, hover: u32) -> Stateful<Div> {
         .rounded_sm()
         .bg(rgb(base))
         .hover(move |s| s.bg(rgb(hover)))
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(if base == 0x353535 { 0xf0f0f0 } else { 0xffffff }))
         .child(label)
 }

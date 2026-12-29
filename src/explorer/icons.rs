@@ -1,4 +1,5 @@
-use gpui::{IntoElement, PathBuilder, Styled, canvas, point, px, rgb};
+use crate::appearance::{px, rgb};
+use gpui::{IntoElement, PathBuilder, Styled, canvas, point};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {

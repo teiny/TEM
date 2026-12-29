@@ -54,12 +54,15 @@ impl LoginAttempt {
         let (tx, events) = bounded(1);
         let (open, mut requested) = oneshot::channel();
         let direct = jump.is_none();
+        let settings = network::current();
+        // Leave the handshake and authentication budget intact for slow links.
+        let limit = Duration::from_secs(35 + u64::from(settings.connect_timeout.max(10)));
         spawn_worker(async move {
             let result = tokio::select! {
                 biased;
                 _ = tx.closed() => return,
                 _ = jump::disconnected(jump.as_ref()) => Err(Failure::Jump),
-                result = timeout(Duration::from_secs(45), authenticate(endpoint, store, login, jump.as_ref())) => {
+                result = timeout(limit, authenticate(endpoint, store, login, jump.as_ref(), settings)) => {
                     result.unwrap_or(Err(Failure::Timeout))
                 }
             };
@@ -134,9 +137,10 @@ async fn authenticate(
     store: HostStore,
     login: Login,
     jump: Option<&Jump>,
+    settings: Network,
 ) -> Result<client::Handle<HostCheck>, Failure> {
     // The key must match on this very connection, including on every retry.
-    let (mut connection, _) = connect(&endpoint, &store, None, jump).await?;
+    let (mut connection, _) = connect(&endpoint, &store, None, jump, settings).await?;
     let result = match login.credentials {
         Credentials::Password(mut password) => {
             // russh takes an owned String. Move its allocation without cloning.

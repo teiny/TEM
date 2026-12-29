@@ -40,6 +40,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 sys-locale = "0.3"
 tempfile = "3"
+time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 unicode-width = "0.2"
 zeroize = { version = "1", features = ["serde"] }

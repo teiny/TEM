@@ -1,5 +1,6 @@
+use crate::appearance::{px, rgb};
 use async_channel::Receiver;
-use gpui::{Context, Task, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Task, Window, div, prelude::*};
 use std::time::{Duration, Instant};
 
 use crate::{
@@ -7,6 +8,7 @@ use crate::{
     host_dialog::LoginTarget,
     i18n::tr,
     input::Composition,
+    preferences::network::{self, Panel},
     screen::{GridSize, Screen},
     ssh::{RemoteShell, ShellEnd, ShellEvent},
 };
@@ -32,6 +34,14 @@ pub(crate) struct Remote {
 }
 
 impl Remote {
+    pub fn title(&self) -> String {
+        network::current().session_title(
+            &self.target.bookmark_name,
+            &self.target.username,
+            &self.target.address,
+        )
+    }
+
     pub fn ended(&self) -> bool {
         matches!(self.state, State::Ended(_))
     }
@@ -99,10 +109,14 @@ impl Remote {
             State::Running => tr("已连接", "Connected"),
             State::Ended(_) => tr("已断开", "Disconnected"),
         };
-        let mut line = format!("{label}  {}@{}", self.target.username, self.target.address);
+        let mut line = format!(
+            "{label}  {}@{}",
+            self.target.username,
+            network::display_address(&self.target.address)
+        );
         if let Some(hop) = &self.target.via {
             line.push_str(tr("  经 ", "  via "));
-            line.push_str(&hop.address);
+            line.push_str(&network::display_address(&hop.address));
         }
         line
     }
@@ -164,7 +178,18 @@ impl Tem {
                     remote.schedule_flush(cx);
                     let running = !remote.ended();
                     if !was_active && remote.active() {
-                        this.remote_ready(cx);
+                        let panel = if this.bookmark_modal {
+                            Panel::Keep
+                        } else {
+                            network::current().panel
+                        };
+                        match panel {
+                            Panel::Files if !this.files_open => this.set_files_open(true, cx),
+                            Panel::Collapse if this.sidebar_open() => {
+                                this.set_files_open(false, cx)
+                            }
+                            _ => this.remote_ready(cx),
+                        }
                     }
                     cx.notify();
                     running

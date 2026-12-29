@@ -23,13 +23,13 @@ same window. You can keep typing in the shell while files transfer.
 | SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
-| Host bookmarks | Organize hosts in nested groups and click a search result to connect. Automatically log in to a jump host and destination and open a specific SFTP folder. |
+| Host bookmarks | Organize hosts in nested groups and connect with a single or double click. Automatically log in to a jump host and destination and open a specific SFTP folder. |
 | Credentials and migration | Import Electerm hosts and groups, remember logins in an optional vault, merge bookmark JSON or move your full profile between devices using an encrypted `.tem` backup. Logs stay on the original device. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
-| Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
-| File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
-| SFTP transfers | Upload or download files and folders together, including nested and empty folders. Track progress by relative path, confirm overwrites, verify results and retry individual files. |
-| Settings | Search in English or Chinese. Choose the language, startup view, local shell and working directory, exit confirmation and last-tab behavior. |
+| Tabs and split panes | Split a tab into up to eight panes. Run local shells or SSH sessions with separate search results and transfer queues. Optionally restore your layout at startup. |
+| File explorer | Browse local and remote folders in one sidebar, customize columns and sorting, and double-click remote files to download, preview or edit them. |
+| SFTP transfers | Drag and drop to upload, or transfer files and folders in batches, including nested and empty folders. Track progress by relative path, resolve conflicts, verify results and retry individual files. |
+| Settings | Search 42 settings in English or Chinese. Choose independent interface and terminal colors, adjust fonts and paste protection, and configure SSH keepalives and vault locking. |
 
 Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
 
@@ -87,10 +87,36 @@ Reset one setting, a category or all settings. Press `Esc` to close the Settings
 
 - **Display Language** — Choose Simplified Chinese (default), English or System. System uses Simplified Chinese for Chinese locales and English otherwise. The status bar still switches languages directly.
 - **On Startup** — Start with a local terminal (default), the bookmarks panel beside a terminal, or the Welcome page. Welcome opens without starting a shell.
+- **Restore Previous Session** — Off by default. Enable this to save the layout of up to 32 terminal tabs and 64 panes in total on normal exit. The saved layout takes precedence at startup. When a pane gains focus, TEM tries to reconnect only if its bookmark is unchanged. Host verification and authentication still apply. TEM leaves out one-off SSH connections, commands, output and transfers.
 - **Default Local Shell** — Windows offers Windows PowerShell (default), PowerShell 7 if installed, and CMD. macOS and Linux use the system shell by default. On any platform, choose a custom executable without arguments.
 - **Starting Directory** — Use your home folder (default) or select a folder. The shell and directory apply to new local terminals and split panes. Existing sessions keep running.
 - **Confirm Before Exit** — By default, TEM asks before quitting if any pane has an active SSH connection or transfer. Choose Always or Never to change this. Closing an individual pane still ends its session immediately.
 - **When the Last Tab Closes** — Open a new terminal (default), show Welcome, or exit TEM using the exit confirmation policy.
+
+### Appearance
+
+In **Settings → Appearance**, choose Dark (default), Light or System for menus, sidebars and tabs.
+The terminal uses **VS Code Dark** by default. Click a swatch to switch to **One Dark**,
+**Dracula**, **Solarized Dark** or **GitHub Light** independently of the interface.
+
+- **Font and line height** — Use **Choose Font…** to preview installed monospace fonts. TEM uses the platform default if a font is unavailable. Choose a size of 10–36 logical pixels and a line height of 100–200% of that size. The defaults are 16 and 130%.
+- **Cursor** — Choose a bar (default), block or underline. Blinking is off by default and applies only to the focused terminal.
+- **Zoom and opacity** — Interface zoom scales both the workspace and terminal from 80% to 200%. Window opacity ranges from 50% to 100% (fully opaque) and depends on system compositor support.
+
+### Input & Scrolling
+
+**Settings → Input & Scrolling** applies to local and SSH terminals.
+
+- **Copy and right-click** — Turn on **Copy on Selection** to copy when you release the mouse. Right-click opens a menu by default. You can instead paste or pass the click to the terminal program. Programs such as Vim and tmux receive mouse events when requested. Hold Shift to select text or use the local right-click action.
+- **Paste shortcuts** — By default, `Ctrl+V` pastes only in local terminals. You can set it to always paste or pass through to the program. `Ctrl+Shift+V` always pastes.
+- **Paste protection** — Multiline text prompts for preview and confirmation by default. You can instead paste directly, which may run commands, or combine lines into one. TEM also asks before pasting more than 5,000 characters. Set the threshold to 500–100,000 characters or disable this warning separately. If both warnings apply, you see one prompt. Cancelling sends nothing.
+- **Scrolling and bell** — Each terminal keeps 10,000 scrollback lines by default. Choose 1,000–100,000 lines. Lowering the limit discards older output. Wheel speed ranges from 1 to 10 lines per step and defaults to 3. The bell is off by default. Choose a system sound or a visual flash.
+
+### SSH & Bookmarks
+
+- **Connection and keepalives** — New TCP connections and jump channels time out after 10 seconds by default (range 1–120). New idle sessions send keepalives every 10 seconds and allow 3 consecutive missed replies. Choose an interval of 1–300 seconds or set it to 0 to disable keepalives. The missed reply limit ranges from 1 to 30.
+- **Titles and sidebar** — SSH tabs show the bookmark name by default. You can choose the host, `user@host` or a combined title instead. Bookmark and combined titles fall back to `user@host` without a bookmark name. Login keeps the sidebar layout by default. Choose to open SFTP or collapse the sidebar automatically.
+- **Hide host addresses** — Mask addresses in the bookmark list, tabs and status bar. Bookmark editors and host key checks still show addresses. Terminal output and exported files may also contain them. Check before sharing.
 
 ## First connection and transfer
 
@@ -106,7 +132,7 @@ icon to open the host tree. In a wide window, keep the sidebar open as you work
 in the terminal. Use the files and bookmark icons to switch panels.
 
 - **Create** — Click **+** to add a bookmark. Enter a name, host and username, choose password or private key login and click **Save**. Use the folder icon with a **+** to create a group. Enter `Beijing/Production` to create two levels at once.
-- **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. Click a host or select it with ↑ and ↓ and press Enter. The connection opens in a new tab while your existing SSH session and transfers keep running.
+- **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. A single click connects in a new tab by default. Set **Settings → SSH & Bookmarks → Open bookmarks** to **Double click** to select with one click. In either mode, use ↑ and ↓ and press Enter to connect. Existing sessions and transfers keep running.
 - **Organize** — Click **…** on a row or right-click it to duplicate a bookmark, edit, move or delete an item. Press `F2` to edit the selection. Drag a bookmark or group onto another group to move it, or onto **ALL HOSTS** to return it to the top level. Only empty groups can be deleted.
 
 Choose **Via Jump Host** in a bookmark to specify the address, username and login
@@ -136,7 +162,9 @@ account, authentication method, key path and route. Identical profiles can share
 To use a different credential or manage a saved one, right-click the bookmark and
 choose **Log In Manually…**. This skips automatic filling and submission for this
 connection. Use **Fill from Vault** or **Forget** on the corresponding login screen.
-Choose **Lock Vault** or quit TEM to lock it.
+The vault locks after 30 minutes of inactivity in TEM. Existing sessions stay connected.
+In **Settings → SSH & Bookmarks**, choose 5, 15 or 60 minutes instead or disable automatic locking.
+Choose **Lock Vault** or quit TEM to lock it immediately.
 Keep your master password safe. TEM cannot recover it.
 
 ### Import and export
@@ -150,7 +178,7 @@ private keys and commands in Electerm files.
 
 Choose **Export** and pick one of the following options. Both require a new filename.
 
-- **Full encrypted export** — Unlock an existing vault first. Set a separate backup password and choose **Export Encrypted…** to save a `.tem` file. It contains bookmarks, groups, connection settings, saved credentials, trusted host keys and app settings. Logs, terminal output, transfer records, caches and temporary files are excluded. Only external key paths are included by default. Choose **Include Keys…** to add specific private key files referenced by bookmarks, up to 1 MiB each.
+- **Full encrypted export** — Unlock an existing vault first. Set a separate backup password and choose **Export Encrypted…** to save a `.tem` file. It contains bookmarks, groups, connection settings, saved credentials, trusted host keys, app settings and the last saved terminal layout. Logs, terminal output, transfer records, caches and temporary files are excluded. Only external key paths are included by default. Choose **Include Keys…** to add specific private key files referenced by bookmarks, up to 1 MiB each.
 - **Bookmarks Only · Unencrypted JSON** — Choose **Import** on another device to merge these bookmarks. Check host addresses, usernames and key paths before sharing. This file excludes passwords, passphrases and key contents.
 
 The vault and the full export use Argon2id and AES-256-GCM independently of the
@@ -161,7 +189,7 @@ password safe. Transfers are offline, with no online sync.
 
 > **Restoring overwrites this device's TEM profile.** Back it up first. The
 > restore replaces bookmarks, groups, connection settings, the vault, SSH host
-> trust, TEM-managed private keys and app settings. It removes local entries missing
+> trust, TEM-managed private keys, app settings and the saved layout. It removes local entries missing
 > from the backup, including the existing vault if the backup has none.
 > Use bookmark JSON to merge hosts instead.
 
@@ -176,9 +204,10 @@ password safe. Transfers are offline, with no online sync.
    of at least 12 characters. Choose **Overwrite and Restore**. Reopen the
    vault with this new password to use the restored credentials.
 
-Older backups restore the language and reset the other settings to their defaults.
-New backups use profile format v2. Restore them with a version of TEM that supports
-Settings. If a shell or folder is unavailable, TEM falls back to local defaults.
+Backups in v1 format restore the language and reset other settings to their defaults.
+The v2 format includes settings and the saved layout. Older releases may reject
+new fields, so restore with the same version of TEM or a newer one.
+If a shell or folder is unavailable, TEM falls back to local defaults.
 A custom executable path is kept for reference only. Select the program again
 on this device before using it.
 
@@ -243,12 +272,12 @@ Reconnecting does not recreate them. TEM currently supports local TCP forwarding
 ## Work in a remote shell
 
 After login, TEM opens an interactive shell on the authenticated connection.
-The status bar shows the remote account, host and port. The local session
+By default, the status bar shows the remote account, host and port. The local session
 continues running separately. Choose **Disconnect** to return to it.
 
 TEM requests an `xterm-256color` terminal and sends updated rows and columns
-when you resize the window or pane. In Vim, use Esc to leave insert mode and
-`Ctrl+V` for visual block mode. Use `Ctrl+Shift+V` to paste.
+when you resize the window or pane. In remote Vim, use Esc to leave insert mode.
+With the default settings, `Ctrl+V` enters visual block mode and `Ctrl+Shift+V` pastes.
 
 If the shell exits or the connection drops, the last remote screen stays
 visible and stops accepting input. Choose **Local Terminal**
@@ -279,12 +308,16 @@ In narrow windows the Explorer and bookmarks open as overlays. When the activity
 bar is hidden, use the corresponding icons in the status bar. Press `Esc` to
 dismiss the overlay before typing into the terminal.
 
-The upper section starts in your home directory. Use the open-folder button
-to choose another local folder or drive. After SSH login, the lower section opens
-at the bookmark's starting folder or the default SFTP working directory.
+The upper section shows local files. Use the open-folder button to choose another
+folder or drive. After SSH login, the lower section shows remote files.
 Click a directory to enter it, the up arrow to visit its parent, or the circular
-arrow to refresh. Click either
-section heading to collapse it.
+arrow to refresh. Click either section heading to collapse or expand it.
+
+Use **Settings → Files & SFTP** to customize both listings.
+
+- **Starting folders** — The local view starts in Home. Choose Downloads or a custom folder instead. TEM falls back to Home if the folder is unavailable. A bookmark's remote folder takes precedence over the global setting, which defaults to the login folder. Choose Root, paste an absolute path or click **Set as default remote folder** in the remote section.
+- **Visibility and refresh** — TEM shows hidden files by default and refreshes when you switch tabs or panes, reopen the panel or expand a section. You can hide those files or switch to manual refresh. Folder transfers still include hidden items.
+- **Columns and sorting** — Name and size are visible by default. Hide size or add modification time (UTC) and permissions. Keep file size units on Auto or select B, KB, MB or GB, with 1,024 units per step. Sort by name (ascending by default), size or modification time in either direction. Folders always come first. Refresh to apply visibility and sorting changes.
 
 The panel uses a separate SFTP channel on the current SSH connection.
 If the server rejects SFTP, limits additional channels or denies access to
@@ -292,6 +325,19 @@ a directory, the error appears in the panel and the shell stays available.
 Closing the panel releases the channel after any active batch finishes.
 Reconnecting starts a fresh remote listing. TEM skips invalid UTF-8 names
 and unsafe path components and shows how many were skipped.
+
+### Double-click a remote file
+
+Double-clicking downloads the file to the current local folder by default.
+Under **Settings → Files & SFTP → Double-click remote files**, choose **Open** for
+a read-only preview in TEM or **Edit** to change a temporary copy in a text editor.
+Both actions support UTF-8 text up to 2 MiB.
+
+TEM uses Notepad on Windows and TextEdit on macOS. Linux requires one of
+`gnome-text-editor`, `gedit`, `kate` or `mousepad` in `/usr/bin`.
+Save the copy, then choose **Send back** in the transfer queue. TEM still asks
+before replacing the remote original. Closing the queue deletes the temporary
+copy and discards any changes you have yet to send back.
 
 ## Transfer files and folders over SFTP
 
@@ -302,11 +348,12 @@ items. Shift-click selects a range. You can select files and folders together.
 
 - Choose **Upload** in the local section to send the selection to the current remote directory.
 - Choose **Download** in the remote section to save the selection in the current local directory.
+- Drag regular files or folders from a single directory in your system file manager onto the open remote section. TEM asks you to confirm the destination by default. To skip this prompt, choose **Upload directly** in **Settings → Files & SFTP → Drag and drop uploads**.
 
 For example, uploading `项目资料` to `/work` puts `项目资料/子目录/data.txt` at
 `/work/项目资料/子目录/data.txt`. TEM creates empty folders and merges existing
-folders, keeping unrelated contents. It asks about each file conflict and
-skips symbolic links and special files. When downloading `Data` and `data` to a
+folders, keeping unrelated contents. It skips symbolic links and special files.
+With the default settings, when downloading `Data` and `data` to a
 case-insensitive file system, TEM reports **Name conflict** on the second item
 to keep their contents separate.
 
@@ -325,9 +372,14 @@ If just one file fails, retry that file.
 
 ### Resolve conflicts and recover interrupted transfers
 
+By default, TEM asks about each file conflict on upload and download.
+In **Settings → Files & SFTP → File conflicts**, choose Skip, Auto rename
+(for example, `data (1).txt`) or Overwrite instead.
+**Automatic overwrites permanently replace existing files.**
+
 - **File exists** — On the highlighted row, choose **Skip** to keep the existing file or **Overwrite** to replace just that file. Overwriting a remote file requires the server's `posix-rename@openssh.com` extension. If it is unavailable, TEM leaves the original in place.
 - **Needs verification** — If the server's final reply is lost, TEM tries to read back the destination and compare its SHA-256 digest with the bytes transferred. If the result is still uncertain, choose **Verify** to check again without writing. A matching size alone is insufficient.
-- **Retry** — Once the batch finishes and you have fixed the problem, choose Retry on the failed row. TEM uses the original directories and asks again before overwriting. It does not resend successful files or automatically retry uncertain ones.
+- **Retry** — Once the batch finishes and you have fixed the problem, choose Retry on the failed row. TEM uses the original directories and the current file conflict policy. It does not resend successful files or automatically retry uncertain ones.
 
 TEM writes to a temporary file in the destination directory first. Cancelling
 or losing the connection before the final rename leaves the original intact.
