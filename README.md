@@ -29,7 +29,7 @@ same window. You can keep typing in the shell while files transfer.
 | Tabs and split panes | Split a tab into up to eight panes. Run a local shell or connect over SSH in each pane, with separate search results and transfer queues. |
 | File explorer | Browse local and remote folders in one sidebar. Choose a local drive or folder and refresh each listing independently. |
 | SFTP transfers | Upload or download files and folders together, including nested and empty folders. Track progress by relative path, confirm overwrites, verify results and retry individual files. |
-| Interface language | Switch between English and Simplified Chinese in the status bar. TEM remembers the language on this device. |
+| Settings | Search in English or Chinese. Choose the language, startup view, local shell and working directory, exit confirmation and last-tab behavior. |
 
 Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
 
@@ -39,7 +39,7 @@ The preview targets Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11.
 Run `TEM-0.1.0-x64.msi` to install for the current user, then open **TEM** from Start.
 The installer is unsigned. Check the package source and SHA-256 before running it.
 The installed app does not need Rust. Uninstall from **Settings → Apps → Installed apps**.
-Your bookmarks, credential vault, trusted host keys and language preference remain in `%LOCALAPPDATA%\TEM`.
+Your bookmarks, credential vault, trusted host keys and settings remain in `%LOCALAPPDATA%\TEM`.
 
 To build the MSI from source, install the Windows build tools below and run these commands
 in PowerShell at the repository root. The installer and third-party notices go to `target/installer`.
@@ -76,6 +76,21 @@ To compile without launching the application, run `cargo build --locked`.
 Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
 local shell exits, the last screen stays visible until you close its pane.
+
+## Settings
+
+Click the gear at the bottom of the activity bar or press `Ctrl+,`. If the shortcut
+is intercepted, use `Ctrl+Shift+,`. In narrow windows the gear moves to the status bar. Search in English
+or Chinese, filter by category, or choose **Modified** to review changes. A blue
+line marks each modified setting. Changes save automatically to `settings.json`.
+Reset one setting, a category or all settings. Press `Esc` to close the Settings tab.
+
+- **Display Language** — Choose Simplified Chinese (default), English or System. System uses Simplified Chinese for Chinese locales and English otherwise. The status bar still switches languages directly.
+- **On Startup** — Start with a local terminal (default), the bookmarks panel beside a terminal, or the Welcome page. Welcome opens without starting a shell.
+- **Default Local Shell** — Windows offers Windows PowerShell (default), PowerShell 7 if installed, and CMD. macOS and Linux use the system shell by default. On any platform, choose a custom executable without arguments.
+- **Starting Directory** — Use your home folder (default) or select a folder. The shell and directory apply to new local terminals and split panes. Existing sessions keep running.
+- **Confirm Before Exit** — By default, TEM asks before quitting if any pane has an active SSH connection or transfer. Choose Always or Never to change this. Closing an individual pane still ends its session immediately.
+- **When the Last Tab Closes** — Open a new terminal (default), show Welcome, or exit TEM using the exit confirmation policy.
 
 ## First connection and transfer
 
@@ -135,7 +150,7 @@ private keys and commands in Electerm files.
 
 Choose **Export** and pick one of the following options. Both require a new filename.
 
-- **Full encrypted export** — Unlock an existing vault first. Set a separate backup password and choose **Export Encrypted…** to save a `.tem` file. It contains bookmarks, groups, connection settings, saved credentials, trusted host keys and language. Logs, terminal output, transfer records, caches and temporary files are excluded. Only external key paths are included by default. Choose **Include Keys…** to add specific private key files referenced by bookmarks, up to 1 MiB each.
+- **Full encrypted export** — Unlock an existing vault first. Set a separate backup password and choose **Export Encrypted…** to save a `.tem` file. It contains bookmarks, groups, connection settings, saved credentials, trusted host keys and app settings. Logs, terminal output, transfer records, caches and temporary files are excluded. Only external key paths are included by default. Choose **Include Keys…** to add specific private key files referenced by bookmarks, up to 1 MiB each.
 - **Bookmarks Only · Unencrypted JSON** — Choose **Import** on another device to merge these bookmarks. Check host addresses, usernames and key paths before sharing. This file excludes passwords, passphrases and key contents.
 
 The vault and the full export use Argon2id and AES-256-GCM independently of the
@@ -146,7 +161,7 @@ password safe. Transfers are offline, with no online sync.
 
 > **Restoring overwrites this device's TEM profile.** Back it up first. The
 > restore replaces bookmarks, groups, connection settings, the vault, SSH host
-> trust, TEM-managed private keys and language. It removes local entries missing
+> trust, TEM-managed private keys and app settings. It removes local entries missing
 > from the backup, including the existing vault if the backup has none.
 > Use bookmark JSON to merge hosts instead.
 
@@ -160,6 +175,12 @@ password safe. Transfers are offline, with no online sync.
 3. If the backup contains a vault, enter and confirm a new master password
    of at least 12 characters. Choose **Overwrite and Restore**. Reopen the
    vault with this new password to use the restored credentials.
+
+Older backups restore the language and reset the other settings to their defaults.
+New backups use profile format v2. Restore them with a version of TEM that supports
+Settings. If a shell or folder is unavailable, TEM falls back to local defaults.
+A custom executable path is kept for reference only. Select the program again
+on this device before using it.
 
 The next encrypted export automatically includes TEM-managed keys referenced
 by bookmarks. External keys still require explicit selection. Restore leaves
@@ -249,7 +270,7 @@ per tab. Drag a divider to resize the panes.
 - Click a pane or cycle through panes with `Ctrl+Alt+Left` (previous) and `Ctrl+Alt+Right` (next). The title bar, status bar, Explorer and transfer queue follow the active pane. Check the account and host before typing.
 - Press `Ctrl+Shift+F` to find literal text in the active pane and its scrollback. Search ignores case. Enter and Shift+Enter move between matches. Esc returns focus to the terminal.
 - Click **×** in a pane's header to close just that pane, or press `Ctrl+Shift+W` to close the active pane. Its session, forwards and transfers stop. Closing the last pane closes the tab.
-- Click **×** on a tab to close all its panes. Closing the last tab closes the window.
+- Click **×** on a tab to close all its panes. Closing the last tab opens a new terminal by default. Change this in **Settings → General**.
 
 ## Browse local and remote files
 

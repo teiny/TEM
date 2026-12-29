@@ -5,6 +5,7 @@ use crate::bookmarks::{
     store::{Book, Bookmark, Snapshot, local_key_path},
     vault::{RestoreRecords, unique_map},
 };
+use crate::preferences::{self, Language, Settings, Shell};
 use anyhow::{Context, Result, ensure};
 use russh::keys::PublicKey;
 use serde::Deserialize;
@@ -20,7 +21,8 @@ use zeroize::Zeroizing;
 struct Backup<'a> {
     format: &'a str,
     version: u8,
-    language: &'a str,
+    language: Option<Language>,
+    settings: Option<Settings>,
     bookmarks: Snapshot,
     #[serde(deserialize_with = "unique_map")]
     host_keys: BTreeMap<String, String>,
@@ -40,7 +42,9 @@ pub(crate) struct Restore {
     pub missing_keys: usize,
     pub has_vault: bool,
     pub existing: bool,
-    pub english: bool,
+    pub settings: Settings,
+    pub reset_shell: bool,
+    pub reset_directory: bool,
     root: PathBuf,
     before: transaction::Inventory,
     original: Snapshot,
@@ -50,6 +54,20 @@ pub(crate) struct Restore {
     keys: BTreeMap<String, Zeroizing<String>>,
     external: Vec<String>,
     mapped: BTreeMap<usize, PathBuf>,
+}
+
+fn local_directory(path: &Path) -> bool {
+    // Skip UNC and device paths supplied by another machine.
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        if !matches!(path.components().next(), Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
+        {
+            return false;
+        }
+    }
+    path.is_absolute() && path.is_dir()
 }
 
 fn visit_paths(
@@ -86,14 +104,35 @@ impl Restore {
 
     pub(super) fn decode(root: &Path, plaintext: &[u8]) -> Result<Self> {
         let backup: Backup<'_> = serde_json::from_slice(plaintext)?;
-        ensure!(
-            backup.format == "tem-user-data" && backup.version == 1,
-            "Unknown backup"
-        );
-        ensure!(
-            matches!(backup.language, "zh-CN" | "en"),
-            "Unknown language"
-        );
+        ensure!(backup.format == "tem-user-data", "Unknown backup");
+        let mut settings = match (backup.version, backup.language, backup.settings) {
+            (1, Some(language @ (Language::Chinese | Language::English)), None) => Settings {
+                language,
+                ..Settings::default()
+            },
+            (2, None, Some(settings)) => settings,
+            _ => anyhow::bail!("Unknown backup settings"),
+        };
+        settings.validate_paths()?;
+        // A backup must never authorize launching an arbitrary local program.
+        // Keep its path as a hint only, until the user picks a local executable.
+        let reset_shell = match settings.shell {
+            Shell::Default => false,
+            Shell::Custom => true,
+            shell => crate::pty::validate(&Settings {
+                shell,
+                ..Settings::default()
+            })
+            .is_err(),
+        };
+        if reset_shell {
+            settings.shell = Shell::Default;
+        }
+        let reset_directory =
+            !settings.directory.is_empty() && !local_directory(Path::new(&settings.directory));
+        if reset_directory {
+            settings.directory.clear();
+        }
         let records = (backup.credentials.get() != "null")
             .then(|| RestoreRecords::decode(backup.credentials))
             .transpose()?;
@@ -159,7 +198,9 @@ impl Restore {
             missing_keys: external.len(),
             has_vault: records.is_some(),
             existing: !before.is_empty(),
-            english: backup.language == "en",
+            settings,
+            reset_shell,
+            reset_directory,
             root: root.to_owned(),
             before,
             original: backup.bookmarks,
@@ -246,7 +287,10 @@ impl Restore {
                 format!("{public}\n").as_bytes(),
             )?;
         }
-        files.write("language", if self.english { b"en" } else { b"zh-CN" })?;
+        files.write(
+            preferences::FILE,
+            &serde_json::to_vec_pretty(&self.settings)?,
+        )?;
         files.write("bookmarks.json", &book.encode()?)?;
         files.commit(&self.before)?;
         Ok(book)

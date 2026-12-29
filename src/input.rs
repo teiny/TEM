@@ -257,6 +257,7 @@ impl Tem {
         if stroke.modifiers.control
             && stroke.modifiers.shift
             && stroke.key.eq_ignore_ascii_case("f")
+            && (self.remote.is_some() || matches!(self.page, crate::Page::Terminal))
         {
             if !event.is_held {
                 self.open_find(window, cx);

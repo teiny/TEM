@@ -157,7 +157,7 @@ impl Transfers {
         px(HEADER + rows as f32 * ROW).min((height * 0.38).max(px(HEADER)))
     }
 
-    pub(super) fn is_running(&self) -> bool {
+    pub(crate) fn is_running(&self) -> bool {
         self.pump.is_some()
     }
 

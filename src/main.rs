@@ -8,10 +8,12 @@ mod host_dialog;
 mod i18n;
 mod input;
 mod ports;
+mod preferences;
 mod profile;
 mod pty;
 mod remote;
 mod screen;
+mod settings;
 mod ssh;
 mod workspace;
 
@@ -35,13 +37,16 @@ use pty::{Output, Session};
 use screen::{BACKGROUND, CELL_H, GridSize, Screen};
 
 const PADDING: f32 = 12.;
-const SHELL: &str = if cfg!(windows) {
-    "Windows PowerShell"
-} else {
-    "Local shell"
-};
+
+enum Page {
+    Terminal,
+    Welcome,
+    Settings(gpui::Entity<settings::SettingsPage>),
+}
 
 struct Tem {
+    page: Page,
+    shell_name: String,
     workspace: Option<gpui::WeakEntity<workspace::Workspace>>,
     find: Option<gpui::Entity<find::Find>>,
     focus: FocusHandle,
@@ -66,11 +71,58 @@ struct Tem {
 }
 
 impl Tem {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let grid = explorer::Layout::new(window.viewport_size(), false, frame::height(window)).grid;
-        let (session, status) = match Session::spawn(grid.cols, grid.rows) {
+        let shell_name = pty::shell_name();
+        let (session, status) = if matches!(page, Page::Terminal) {
+            Self::start_shell(&shell_name, grid, cx)
+        } else {
+            (None, String::new())
+        };
+        cx.on_app_quit(|this, _| {
+            this.host_dialog.take();
+            this.bookmarks.take();
+            this.remote.take();
+            this.session.take();
+            async {}
+        })
+        .detach();
+
+        Self {
+            page,
+            shell_name,
+            workspace: None,
+            find: None,
+            focus,
+            app_icon: frame::app_icon(cx),
+            host_dialog: None,
+            bookmarks: None,
+            #[cfg(all(test, windows))]
+            bookmark_test_root: preferences::root().ok(),
+            bookmark_modal: false,
+            ports_open: false,
+            remote: None,
+            files_open: false,
+            local_files: Default::default(),
+            session,
+            status,
+            grid,
+            screen: Screen::new(grid),
+            composition: Composition::default(),
+            bounds: Bounds::default(),
+            scroll_rows: 0.,
+            sync_timer: None,
+        }
+    }
+
+    fn start_shell(
+        shell_name: &str,
+        grid: GridSize,
+        cx: &mut Context<Self>,
+    ) -> (Option<Session>, String) {
+        match Session::spawn(grid.cols, grid.rows) {
             Ok((session, events)) => {
                 cx.spawn(async move |view, cx| {
                     while let Ok(first) = events.recv().await {
@@ -93,47 +145,15 @@ impl Tem {
                     }
                 })
                 .detach();
-                (Some(session), SHELL.to_owned())
+                (Some(session), shell_name.to_owned())
             }
             Err(error) => (
                 None,
                 i18n::tr(
-                    format!("无法启动 {SHELL} · {error:#}"),
-                    format!("Cannot start {SHELL} · {error:#}"),
+                    format!("无法启动 {shell_name} · {error:#}"),
+                    format!("Cannot start {shell_name} · {error:#}"),
                 ),
             ),
-        };
-        cx.on_app_quit(|this, _| {
-            this.host_dialog.take();
-            this.bookmarks.take();
-            this.remote.take();
-            this.session.take();
-            async {}
-        })
-        .detach();
-
-        Self {
-            workspace: None,
-            find: None,
-            focus,
-            app_icon: frame::app_icon(cx),
-            host_dialog: None,
-            bookmarks: None,
-            #[cfg(all(test, windows))]
-            bookmark_test_root: None,
-            bookmark_modal: false,
-            ports_open: false,
-            remote: None,
-            files_open: false,
-            local_files: Default::default(),
-            session,
-            status,
-            grid,
-            screen: Screen::new(grid),
-            composition: Composition::default(),
-            bounds: Bounds::default(),
-            scroll_rows: 0.,
-            sync_timer: None,
         }
     }
 
@@ -171,8 +191,8 @@ impl Tem {
                     self.composition = Composition::default();
                 }
                 self.status = i18n::tr(
-                    format!("{SHELL} 已退出 · {reason}"),
-                    format!("{SHELL} exited · {reason}"),
+                    format!("{} 已退出 · {reason}", self.shell_name),
+                    format!("{} exited · {reason}", self.shell_name),
                 );
             }
         }
@@ -317,7 +337,11 @@ impl Tem {
 impl Render for Tem {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.layout(window);
-        let (terminals, grid) = self.terminal_area(&layout, window, cx);
+        let (content, grid) = match &self.page {
+            Page::Settings(page) => (div().flex_1().min_h_0().child(page.clone()), layout.grid),
+            Page::Welcome if self.remote.is_none() => (self.welcome(cx), layout.grid),
+            _ => self.terminal_area(&layout, window, cx),
+        };
         let body = div()
             .relative()
             .flex_1()
@@ -326,7 +350,9 @@ impl Render for Tem {
             .flex_col()
             .bg(rgb(BACKGROUND))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key_down))
+            .when(!matches!(self.page, Page::Settings(_)), |d| {
+                d.on_key_down(cx.listener(Self::key_down))
+            })
             .child(
                 div()
                     .relative()
@@ -344,8 +370,10 @@ impl Render for Tem {
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .when(layout.tab, |d| d.child(self.tab_strip(cx)))
-                            .child(terminals)
+                            .when(layout.tab || !matches!(self.page, Page::Terminal), |d| {
+                                d.child(self.tab_strip(cx))
+                            })
+                            .child(content)
                             .children(self.transfer_panel(&layout, cx)),
                     )
                     .when(layout.overlay, |d| d.child(self.sidebar(&layout, cx))),

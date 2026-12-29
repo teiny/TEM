@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::{self, Language};
 
 struct Restored {
     root: PathBuf,
@@ -198,7 +199,11 @@ impl BookmarkDialog {
 
     pub(super) fn restore_preview(&self, cx: &mut Context<Self>) -> Div {
         let p = self.protected.restore.as_ref().unwrap();
-        let language = if p.english { "English" } else { "简体中文" };
+        let language = match p.settings.language {
+            Language::Chinese => "简体中文",
+            Language::English => "English",
+            Language::System => tr("跟随系统", "System language"),
+        };
         let counts = [
             (tr("主机", "Hosts"), p.hosts),
             (tr("分组", "Groups"), p.groups),
@@ -218,13 +223,25 @@ impl BookmarkDialog {
                         tr("仅恢复来自可信来源的备份。", "Restore only backups you trust.")
                     }))
                 .child(tr(
-                    "将替换书签、分组、凭据库、SSH 主机信任、TEM 内部私钥和语言。备份中没有的本机记录也会移除。",
-                    "Replaces bookmarks, groups, vault, SSH host trust, TEM-managed keys and language. Local records missing from the backup will be removed.",
+                    "将替换书签、分组、凭据库、SSH 主机信任、TEM 内部私钥和应用设置。备份中缺少的记录会移除，缺少的设置将恢复默认值。",
+                    "Replaces bookmarks, groups, vault, SSH host trust, TEM-managed keys and settings. Missing records will be removed and missing settings reset to defaults.",
                 )))
             .child(div().text_color(rgb(MUTED)).child(tr(
                 "请核实来源。恢复后将信任备份中的主机公钥。外部私钥文件、日志和缓存不受影响。",
                 "Verify the source. Restored SSH host keys will be trusted. External key files, logs and caches are untouched.",
             )));
+        if p.reset_shell {
+            body = body.child(div().text_color(rgb(0xe7b777)).child(tr(
+                "将使用本机默认 Shell。自定义程序或本机不可用的 Shell 需在设置中重新选择。",
+                "TEM will use the default shell. Reselect custom or unavailable shells in Settings.",
+            )));
+        }
+        if p.reset_directory {
+            body = body.child(div().text_color(rgb(0xe7b777)).child(tr(
+                "备份中的启动目录不可用，将改用用户主目录。",
+                "The starting directory is unavailable. TEM will use your home directory.",
+            )));
+        }
         if p.missing_keys > 0 {
             body = body.child(tr(
                 format!("{} 个私钥仅含路径。可重新选择本机文件，路径不兼容时必须选择。", p.missing_keys),
@@ -260,7 +277,7 @@ impl BookmarkDialog {
             return;
         }
         let restore = self.protected.restore.take().unwrap();
-        let english = restore.english;
+        let settings = restore.settings.clone();
         let master = std::mem::take(&mut self.protected.password);
         self.protected.confirm = Default::default();
         self.focus_field(Field::Master);
@@ -273,7 +290,7 @@ impl BookmarkDialog {
                 let root = book.directory().to_owned();
                 cx.update(|cx| {
                     vault::activate(None, cx);
-                    crate::i18n::restored(english);
+                    preferences::activate(settings);
                     cx.set_global(Restored { root, owner });
                     cx.refresh_windows();
                 });

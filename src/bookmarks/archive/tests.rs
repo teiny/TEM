@@ -92,8 +92,8 @@ fn export_includes_only_tem_data_and_explicitly_selected_keys() {
     );
     let data: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(data["format"], "tem-user-data");
-    assert_eq!(data["version"], 1);
-    assert_eq!(data["language"], "en");
+    assert_eq!(data["version"], 2);
+    assert_eq!(data["settings"]["language"], "en");
     assert_eq!(
         data["bookmarks"],
         serde_json::from_slice::<Value>(&book.encode().unwrap()).unwrap()
@@ -118,7 +118,7 @@ fn empty_profile_has_defaults_and_no_credentials_or_external_files() {
     export(dir.path(), &output, "test", &[], None).unwrap();
     let (_, bytes) = VaultFile::open(output, "test").unwrap();
     let data: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(data["language"], "zh-CN");
+    assert_eq!(data["settings"]["language"], "zh-CN");
     assert!(data["bookmarks"]["items"].as_array().unwrap().is_empty());
     assert!(data["host_keys"].as_object().unwrap().is_empty());
     assert!(data["credentials"].is_null());

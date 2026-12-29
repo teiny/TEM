@@ -129,10 +129,10 @@ async fn restore_backup(
         target.join("credentials.temvault").exists(),
         language == "zh-CN"
     );
-    assert_eq!(
-        fs::read_to_string(target.join("language")).unwrap().trim(),
-        language
-    );
+    assert!(!target.join("language").exists());
+    let settings = crate::preferences::read(target).unwrap();
+    assert_eq!(settings.language.english(), language == "en");
+    assert_eq!(crate::preferences::current(), settings);
     assert_eq!(
         fs::read(target.join("bookmarks.json")).unwrap(),
         fs::read(source.join("bookmarks.json")).unwrap()

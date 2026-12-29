@@ -1,6 +1,6 @@
 //! Client-drawn window chrome. Keep the terminal canvas and its input bounds inside the frame.
 use crate::{
-    Tem,
+    Page, Tem,
     explorer::{Hint, Icon, Layout, icon},
     i18n::tr,
     screen::GridSize,
@@ -89,7 +89,10 @@ fn drag_region() -> Div {
         })
 }
 
-fn controls(window: &Window) -> Div {
+fn controls(
+    window: &Window,
+    workspace: Option<gpui::WeakEntity<crate::workspace::Workspace>>,
+) -> Div {
     use WindowControlArea::{Close, Max, Min};
     let supported = window.window_controls();
     let maximize = if window.is_maximized() {
@@ -107,6 +110,7 @@ fn controls(window: &Window) -> Div {
         .flex()
         .flex_none()
         .children(buttons.into_iter().filter(|b| b.2).map(|(area, glyph, _)| {
+            let owner = workspace.clone();
             div()
                 .id(("caption", area as usize))
                 .h_full()
@@ -118,10 +122,15 @@ fn controls(window: &Window) -> Div {
                 // Windows handles the non-client click itself, including Snap Layouts.
                 .window_control_area(area)
                 .when(cfg!(target_os = "linux"), |d| {
-                    d.on_click(move |_, w, _| match area {
+                    d.on_click(move |_, w, cx| match area {
                         Min => w.minimize_window(),
                         Max => w.zoom_window(),
-                        Close => w.remove_window(),
+                        Close => match &owner {
+                            Some(ws) => {
+                                let _ = ws.update(cx, |ws, cx| ws.request_exit(w, cx));
+                            }
+                            None => w.remove_window(),
+                        },
                         _ => unreachable!(),
                     })
                 })
@@ -210,9 +219,10 @@ impl Tem {
                             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("TEM")),
                     ),
             )
-            .when(width >= px(640.), |d| {
-                d.child(self.connection_title(width, cx))
-            })
+            .when(
+                width >= px(640.) && !matches!(self.page, Page::Settings(_)),
+                |d| d.child(self.connection_title(width, cx)),
+            )
             .child(
                 div()
                     .min_w(px(if mac { 0. } else { 138. }))
@@ -251,7 +261,7 @@ impl Tem {
                                 )),
                         )
                     })
-                    .when(!mac, |d| d.child(controls(window))),
+                    .when(!mac, |d| d.child(controls(window, self.workspace.clone()))),
             )
     }
 
@@ -270,9 +280,13 @@ impl Tem {
     }
 
     pub(crate) fn status_bar(&self, layout: &Layout, grid: GridSize, cx: &Context<Self>) -> Div {
+        let settings = matches!(self.page, Page::Settings(_));
+        let terminal = matches!(self.page, Page::Terminal) || self.remote.is_some();
         let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
         let status = match &self.remote {
             Some(remote) => remote.status(),
+            None if settings => tr("设置", "Settings").to_owned(),
+            None if !terminal => tr("欢迎", "Welcome").to_owned(),
             None if layout.tab && self.session.is_some() => {
                 tr("本地终端", "Local terminal").to_owned()
             }
@@ -285,43 +299,46 @@ impl Tem {
             .items_center()
             .pr_3()
             .gap_3()
+            .when(settings && layout.rail, |bar| bar.pl_3())
             .when(!layout.rail, |bar| bar.pr_1().gap_1())
             .bg(rgb(CHROME))
             .border_t_1()
             .border_color(rgb(BORDER))
             .text_color(rgb(FOREGROUND))
             .text_size(px(12.))
-            .child(
-                div()
-                    .id("remote-status")
-                    .h_full()
-                    .px_2()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .bg(rgb(ACCENT))
-                    .text_color(rgb(0xffffff))
-                    .when(can_connect, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x026ec1)))
-                            .tooltip(|_, cx| {
-                                cx.new(|_| {
-                                    Hint(
-                                        tr(
-                                            "连接 SSH 主机  Ctrl+Shift+H",
-                                            "Connect to SSH Host  Ctrl+Shift+H",
+            .when(!settings, |d| {
+                d.child(
+                    div()
+                        .id("remote-status")
+                        .h_full()
+                        .px_2()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .bg(rgb(ACCENT))
+                        .text_color(rgb(0xffffff))
+                        .when(can_connect, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x026ec1)))
+                                .tooltip(|_, cx| {
+                                    cx.new(|_| {
+                                        Hint(
+                                            tr(
+                                                "连接 SSH 主机  Ctrl+Shift+H",
+                                                "Connect to SSH Host  Ctrl+Shift+H",
+                                            )
+                                            .into(),
                                         )
-                                        .into(),
-                                    )
+                                    })
+                                    .into()
                                 })
-                                .into()
-                            })
-                            .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
-                    })
-                    .child(icon(Icon::Remote, 16., 0xffffff))
-                    .child("SSH"),
-            )
+                                .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+                        })
+                        .child(icon(Icon::Remote, 16., 0xffffff))
+                        .child("SSH"),
+                )
+            })
             .when(!layout.rail, |d| {
                 let shortcut = |id: &'static str, kind, active, hint: &'static str| {
                     div()
@@ -354,13 +371,26 @@ impl Tem {
                     )
                     .on_click(cx.listener(|tem, _, w, cx| tem.open_bookmarks(w, cx))),
                 )
+                .when(self.workspace.is_some(), |d| {
+                    d.child(
+                        shortcut(
+                            "narrow-settings",
+                            Icon::Settings,
+                            settings,
+                            tr("设置  Ctrl+,", "Settings  Ctrl+,"),
+                        )
+                        .on_click(cx.listener(|tem, _, w, cx| tem.open_settings(w, cx))),
+                    )
+                })
             })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .when(!self.interactive(), |d| d.text_color(rgb(0xe7b777)))
+                    .when(terminal && !self.interactive(), |d| {
+                        d.text_color(rgb(0xe7b777))
+                    })
                     .child(status),
             )
             .when_some(self.remote.as_ref().filter(|r| r.active()), |d, remote| {
@@ -407,12 +437,14 @@ impl Tem {
                         .child(tr("断开", "Disconnect")),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .child(format!("{} × {}", grid.cols, grid.rows)),
-            )
-            .when(grid.cols >= 42, |bar| bar.child("UTF-8"))
+            .when(terminal, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .child(format!("{} × {}", grid.cols, grid.rows)),
+                )
+            })
+            .when(terminal && grid.cols >= 42, |bar| bar.child("UTF-8"))
             .child(
                 div()
                     .id("language")

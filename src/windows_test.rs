@@ -41,7 +41,7 @@ fn desktop_round_trip() {
         .run(move |cx| {
             let bounds = Bounds::centered(None, size(px(960.), px(600.)), cx);
             let options = frame::options("TEM · PowerShell test", bounds);
-            let open = cx.open_window(options, |window, cx| cx.new(|cx| Tem::new(window, cx)));
+            let open = cx.open_window(options, |window, cx| cx.new(|cx| Tem::new(Page::Terminal, window, cx)));
             cx.spawn(async move |cx| {
                 let handle = open.await.unwrap();
                 host_dialog::desktop_test::exercise(handle, cx).await;
@@ -124,7 +124,7 @@ fn desktop_round_trip() {
                 // Start from a fresh terminal and empty trust store in each language.
                 i18n::set_for_test(true);
                 let en = cx.open_window(frame::options("TEM · English test", bounds), |w, cx| {
-                    cx.new(|cx| Tem::new(w, cx))
+                    cx.new(|cx| Tem::new(Page::Terminal, w, cx))
                 }).await.unwrap();
                 host_dialog::desktop_test::exercise(en, cx).await;
                 en.update(cx, |_, w, _| w.remove_window()).unwrap();

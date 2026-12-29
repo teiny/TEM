@@ -8,6 +8,7 @@ pub(crate) enum Icon {
     Bookmark,
     Files,
     Terminal,
+    Settings,
     Remote,
     Host,
     Sidebar,
@@ -72,6 +73,42 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                     line(2, 4, &[(22, 4), (22, 20), (2, 20), (2, 4)]);
                     line(6, 8, &[(10, 12), (6, 16)]);
                     line(12, 16, &[(18, 16)]);
+                }
+                Icon::Settings => {
+                    line(
+                        10,
+                        2,
+                        &[
+                            (14, 2),
+                            (15, 5),
+                            (17, 6),
+                            (20, 5),
+                            (22, 9),
+                            (20, 11),
+                            (20, 13),
+                            (22, 15),
+                            (20, 19),
+                            (17, 18),
+                            (15, 19),
+                            (14, 22),
+                            (10, 22),
+                            (9, 19),
+                            (7, 18),
+                            (4, 19),
+                            (2, 15),
+                            (4, 13),
+                            (4, 11),
+                            (2, 9),
+                            (4, 5),
+                            (7, 6),
+                            (9, 5),
+                            (10, 2),
+                        ],
+                    );
+                    path.move_to(at(12, 9));
+                    for y in [15, 9] {
+                        path.arc_to(point(unit * 3., unit * 3.), px(0.), false, true, at(12, y));
+                    }
                 }
                 Icon::Remote => {
                     line(3, 3, &[(12, 12), (3, 21)]);

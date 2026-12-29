@@ -349,6 +349,9 @@ impl Tem {
     }
 
     pub(super) fn toggle_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, crate::Page::Settings(_)) {
+            return self.show_files(window, cx);
+        }
         if self.dialog_open() {
             return;
         }

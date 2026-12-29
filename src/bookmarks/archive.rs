@@ -31,7 +31,7 @@ const KEY_LIMIT: u64 = 1024 * 1024;
 struct Archive<'a> {
     format: &'static str,
     version: u8,
-    language: &'static str,
+    settings: crate::preferences::Settings,
     bookmarks: &'a RawValue,
     host_keys: BTreeMap<String, String>,
     credentials: Option<&'a RawValue>,
@@ -248,21 +248,11 @@ pub(super) fn export(
     );
     let book = Book::open(path)?;
     let bookmarks = Zeroizing::new(book.encode()?);
-    let language = root.join("language");
-    let language = if metadata(&language)?.is_none() {
-        "zh-CN"
-    } else {
-        match read_text(&language, 32)?.trim() {
-            "en" => "en",
-            "zh-CN" => "zh-CN",
-            _ => anyhow::bail!("Invalid language setting"),
-        }
-    };
     let credentials = vault.map(CredentialsVault::snapshot).transpose()?;
     let archive = Archive {
         format: "tem-user-data",
-        version: 1,
-        language,
+        version: 2,
+        settings: crate::preferences::read(root)?,
         bookmarks: serde_json::from_slice(&bookmarks)?,
         host_keys: host_keys(&root.join("host-keys"))?,
         credentials: credentials

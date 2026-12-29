@@ -124,7 +124,7 @@ impl Tem {
                 remote.ended(),
             ),
             None => (
-                format!("{SHELL} {}", index + 1),
+                format!("{} {}", self.shell_name, index + 1),
                 Icon::Terminal,
                 self.session.is_none(),
             ),

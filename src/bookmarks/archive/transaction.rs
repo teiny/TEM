@@ -75,7 +75,12 @@ pub(super) fn inventory(root: &Path) -> Result<Inventory> {
         }
         Ok(())
     };
-    for name in ["bookmarks.json", "language", "credentials.temvault"] {
+    for name in [
+        "bookmarks.json",
+        "language",
+        crate::preferences::FILE,
+        "credentials.temvault",
+    ] {
         record(name.into())?;
     }
     for folder in ["host-keys", "restored-keys"] {

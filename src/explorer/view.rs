@@ -3,7 +3,7 @@ use super::{
     icons::{Icon, icon},
 };
 use crate::{
-    PADDING, SHELL, Tem,
+    PADDING, Page, Tem,
     frame::{self, ACCENT, BORDER, CHROME, FOREGROUND, MUTED, STATUS_HEIGHT},
     i18n::tr,
     screen::{BACKGROUND, GridSize},
@@ -499,15 +499,10 @@ impl Tem {
                     "terminal",
                     Icon::Terminal,
                     tr("返回终端", "Focus Terminal"),
-                    !self.sidebar_open(),
+                    !self.sidebar_open()
+                        && (self.remote.is_some() || matches!(self.page, Page::Terminal)),
                 )
-                .on_click(cx.listener(|tem, _, w, cx| {
-                    if tem.sidebar_open() {
-                        tem.toggle_sidebar(w, cx);
-                    } else {
-                        w.focus(&tem.focus, cx);
-                    }
-                })),
+                .on_click(cx.listener(|tem, _, w, cx| tem.focus_terminal(w, cx))),
             )
             .child(
                 activity(
@@ -518,13 +513,25 @@ impl Tem {
                 )
                 .on_click(cx.listener(|tem, _, window, cx| tem.open_bookmarks(window, cx))),
             )
+            .child(div().flex_1())
+            .when(self.workspace.is_some(), |d| {
+                d.child(
+                    activity(
+                        "settings",
+                        Icon::Settings,
+                        tr("设置  Ctrl+,", "Settings  Ctrl+,"),
+                        matches!(self.page, Page::Settings(_)),
+                    )
+                    .on_click(cx.listener(|tem, _, w, cx| tem.open_settings(w, cx))),
+                )
+            })
     }
 
     pub(crate) fn terminal_tab(&self) -> Div {
         let name = if self.remote.is_some() {
             tr("SSH 终端", "SSH Terminal")
         } else {
-            SHELL
+            self.shell_name.as_str()
         };
         div()
             .h(px(TAB))
@@ -545,7 +552,7 @@ impl Tem {
                     .text_color(rgb(0xffffff))
                     .text_size(px(13.))
                     .child(icon(Icon::Terminal, 16., 0x75beff))
-                    .child(div().truncate().child(name)),
+                    .child(div().truncate().child(name.to_owned())),
             )
             .child(
                 div()

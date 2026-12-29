@@ -10,12 +10,13 @@ use tokio::time::sleep;
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
     UI::{
+        Controls::TDM_CLICK_BUTTON,
         HiDpi::GetDpiForWindow,
         Input::KeyboardAndMouse::VK_RETURN,
         WindowsAndMessaging::{
-            EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
-            WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-            WM_PAINT,
+            EnumWindows, GW_ENABLEDPOPUP, GetClientRect, GetWindow, GetWindowThreadProcessId,
+            IDCANCEL, IDOK, IsWindowVisible, PostMessageW, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
         },
     },
 };
@@ -112,6 +113,26 @@ impl Desktop {
         self.post(WM_KEYUP, VK_RETURN as usize, 0xc01c0001u32 as isize);
         sleep(Duration::from_millis(300)).await;
     }
+
+    async fn close_with_answer(&mut self, button: i32) {
+        self.post(WM_CLOSE, 0, 0);
+        loop {
+            assert!(
+                self.child.try_wait().unwrap().is_none(),
+                "missing exit confirmation"
+            );
+            // Only respond to a dialog owned by the TEM instance under test.
+            let popup = unsafe { GetWindow(self.window, GW_ENABLEDPOPUP) };
+            if popup != self.window && self.owns(popup) && unsafe { IsWindowVisible(popup) } != 0 {
+                assert_ne!(
+                    unsafe { PostMessageW(popup, TDM_CLICK_BUTTON as u32, button as usize, 0) },
+                    0
+                );
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
 }
 
 impl Drop for Desktop {
@@ -193,14 +214,21 @@ async fn installed_desktop_round_trip() {
         let (resume, paused) = oneshot::channel();
         let service = Service::with_pauses(Some((started, paused)), None);
         let login = account.connection(Terminal::Echo(2), service);
-        let session = server::run_stream(config, stream, login).await.unwrap();
+        let mut session = server::run_stream(config, stream, login).await.unwrap();
         listing
             .await
             .expect("expected SFTP after SSH login and PTY allocation");
         assert!(account.contacted.load(Ordering::SeqCst));
         resume.send(()).unwrap();
 
-        app.post(WM_CLOSE, 0, 0);
+        app.close_with_answer(IDCANCEL).await;
+        assert!(
+            timeout(Duration::from_millis(500), &mut session)
+                .await
+                .is_err(),
+            "cancel disconnected SSH"
+        );
+        app.close_with_answer(IDOK).await;
         loop {
             if let Some(status) = app.child.try_wait().unwrap() {
                 assert!(status.success());

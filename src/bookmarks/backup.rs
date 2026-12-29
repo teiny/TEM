@@ -323,8 +323,8 @@ impl BookmarkDialog {
             let n = self.protected.keys.len();
             body = body
                 .child(tr(
-                    "完整备份包括书签、分组、已保存的凭据、主机公钥及语言偏好。排除日志和缓存。",
-                    "Back up bookmarks, groups, saved credentials, trusted host keys and language. Logs and caches are excluded.",
+                    "完整备份包括书签、分组、已保存的凭据、主机公钥及应用设置。排除日志和缓存。",
+                    "Back up bookmarks, groups, saved credentials, trusted host keys and settings. Logs and caches are excluded.",
                 ))
                 .child(
                     div()

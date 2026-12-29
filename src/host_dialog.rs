@@ -103,6 +103,9 @@ impl Tem {
     }
 
     pub(crate) fn open_host_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.page, crate::Page::Terminal) {
+            return self.new_connection(window, cx);
+        }
         if self.dialog_open() || !self.composition.text.is_empty() {
             return;
         }

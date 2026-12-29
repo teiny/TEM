@@ -1,4 +1,5 @@
 //! Exercise production shortcuts and input routing with two independent SSH peers.
+mod settings;
 mod splits;
 
 use super::Workspace;
@@ -138,6 +139,7 @@ async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp, use_key: bool) {
 
 pub(crate) async fn exercise(cx: &mut AsyncApp) {
     let bounds = cx.update(|cx| Bounds::centered(None, size(px(960.), px(600.)), cx));
+    settings::exercise(bounds, cx).await;
     let handle = cx
         .open_window(frame::options("TEM · tabs", bounds), |w, cx| {
             cx.new(|cx| Workspace::new(w, cx))
@@ -239,6 +241,9 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
         .unwrap();
 
     // Close the other tab while the second file write has no reply yet.
+    handle
+        .update(cx, |ws, _, cx| assert!(ws.has_remote_work(cx)))
+        .unwrap();
     press(handle, cx, "ctrl-shift-w").await;
     closed.recv().await.expect("first SSH connection leaked");
     handle

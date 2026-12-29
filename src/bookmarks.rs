@@ -68,6 +68,9 @@ pub(crate) struct BookmarkDialog {
 
 impl Tem {
     pub(crate) fn open_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.page, crate::Page::Settings(_)) {
+            return self.show_bookmarks(window, cx);
+        }
         if self.dialog_open() || !self.composition.text.is_empty() {
             return;
         }

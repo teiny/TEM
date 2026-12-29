@@ -1,5 +1,6 @@
 use super::*;
 use crate::bookmarks::vault::Scope;
+use crate::preferences::{self, ExitPolicy, Language, LastTab, Settings, Shell, Startup};
 use serde_json::json;
 
 const BACKUP: &str = "temporary backup 密码";
@@ -38,7 +39,19 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
     let public = key().public_key().to_openssh()?;
     fs::create_dir(source.join("host-keys"))?;
     fs::write(source.join("host-keys").join(&name), &public)?;
-    fs::write(source.join("language"), "en")?;
+    let settings = Settings {
+        language: Language::English,
+        startup: Startup::Bookmarks,
+        directory: dir.path().display().to_string(),
+        shell: Shell::Custom,
+        custom_shell: dir.path().join("外部程序").display().to_string(),
+        exit: ExitPolicy::Always,
+        last_tab: LastTab::Welcome,
+    };
+    fs::write(
+        source.join(preferences::FILE),
+        serde_json::to_vec(&settings)?,
+    )?;
     fs::write(source.join("session.log"), "ignored")?;
     export(
         &source,
@@ -50,7 +63,12 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
 
     assert!(Restore::preview(&target, &bundle, "wrong password").is_err());
     let mut p = Restore::preview(&target, &bundle, BACKUP)?;
-    assert!(!p.existing && p.has_vault && p.english);
+    assert!(!p.existing && p.has_vault && p.reset_shell && !p.reset_directory);
+    let expected = Settings {
+        shell: Shell::Default,
+        ..settings
+    };
+    assert_eq!(p.settings, expected);
     assert_eq!(
         (
             p.hosts,
@@ -77,7 +95,7 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
     let book = p.apply(MASTER)?;
     assert_eq!(book.groups(), old.groups());
     assert!(!target.join("session.log").exists());
-    assert_eq!(fs::read_to_string(target.join("language"))?, "en");
+    assert_eq!(preferences::read(&target)?, expected);
     assert_eq!(
         fs::read_to_string(target.join("host-keys").join(name))?.trim(),
         public
@@ -112,6 +130,70 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
         b"private fixture passphrase"
     );
     assert!(selected_keys(&book, &[])?.contains_key(path.as_path()));
+    Ok(())
+}
+
+#[test]
+fn legacy_backup_overwrites_preferences_but_preserves_its_language() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let mut old = blank();
+    old["language"] = json!("en");
+    let path = root.join(preferences::FILE);
+    fs::write(&path, r#"{"last_tab":"quit"}"#)?;
+    fs::write(root.join("language"), "zh-CN")?;
+    let stale = preview(root, &old)?;
+    fs::write(&path, r#"{"startup":"welcome"}"#)?;
+    assert!(stale.apply("").is_err());
+    assert_eq!(preferences::read(root)?.startup, Startup::Welcome);
+    preview(root, &old)?.apply("")?;
+    assert!(!root.join("language").exists());
+    assert_eq!(
+        preferences::read(root)?,
+        Settings {
+            language: Language::English,
+            ..Settings::default()
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn incompatible_paths_use_home_and_invalid_preferences_are_rejected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut data = blank();
+    data["version"] = json!(2);
+    data.as_object_mut().unwrap().remove("language");
+    data["settings"] = json!({
+        "language":"system",
+        "directory": dir.path().join("missing"),
+    });
+    let p = preview(dir.path(), &data)?;
+    assert!(p.reset_directory && p.settings.directory.is_empty());
+    assert_eq!(p.settings.language, Language::System);
+    data["settings"] = json!({"shell":"cmd"});
+    let p = preview(dir.path(), &data)?;
+    assert_eq!(p.reset_shell, !cfg!(windows));
+    assert_eq!(
+        p.settings.shell,
+        if cfg!(windows) {
+            Shell::Cmd
+        } else {
+            Shell::Default
+        }
+    );
+    for bad in [
+        json!({"shell":"invalid"}),
+        json!({"shell":"custom"}),
+        json!({"custom_shell":"relative"}),
+        json!({"directory":"/bad\npath"}),
+        json!({"logs":true}),
+        json!(null),
+    ] {
+        data["settings"] = bad;
+        assert!(preview(dir.path(), &data).is_err());
+    }
+    assert_eq!(fs::read_dir(dir.path())?.count(), 0);
     Ok(())
 }
 

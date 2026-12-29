@@ -1,16 +1,19 @@
 //! Tabs share window chrome, but each pane owns a complete terminal session.
 #[cfg(all(test, windows))]
 pub(crate) mod desktop_test;
+mod pages;
 mod panes;
 mod split;
 
 use crate::{
-    SHELL, Tem,
+    Page, Tem,
     bookmarks::{Bookmark, LoginMode},
     explorer::{Hint, Icon, Layout, icon},
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
     i18n::tr,
+    preferences::{self, ExitPolicy, LastTab, Startup},
     screen::BACKGROUND,
+    settings::SettingsPage,
 };
 use gpui::{Context, Div, Entity, KeyDownEvent, Pixels, Point, Window, div, prelude::*, px, rgb};
 use split::{Axis, Divider, Tree};
@@ -55,11 +58,18 @@ pub(crate) struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     drag: Option<(Divider, Point<Pixels>)>,
+    confirming_exit: bool,
+    previous: Option<gpui::WeakEntity<Tem>>,
 }
 
 #[derive(Clone, Copy)]
 enum Action {
     New,
+    Settings,
+    Terminal,
+    Bookmarks,
+    Files,
+    Connect,
     Select(usize),
     CloseTab(usize),
     Split(Axis),
@@ -69,17 +79,35 @@ enum Action {
 
 impl Workspace {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let owner = cx.weak_entity();
+        window.on_window_should_close(cx, move |w, cx| {
+            owner
+                .update(cx, |ws, cx| ws.allow_exit(w, cx))
+                .unwrap_or(true)
+        });
+        let startup = preferences::current().startup;
+        let page = if startup == Startup::Welcome {
+            Page::Welcome
+        } else {
+            Page::Terminal
+        };
+        let first = Self::pane(page, window, cx);
+        if startup == Startup::Bookmarks {
+            first.update(cx, |tem, cx| tem.open_bookmarks(window, cx));
+        }
         Self {
-            tabs: vec![Tab::new(Self::pane(window, cx))],
+            tabs: vec![Tab::new(first)],
             active: 0,
             drag: None,
+            confirming_exit: false,
+            previous: None,
         }
     }
 
-    fn pane(window: &mut Window, cx: &mut Context<Self>) -> Entity<Tem> {
+    fn pane(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tem> {
         let parent = cx.weak_entity();
         cx.new(|cx| {
-            let mut pane = Tem::new(window, cx);
+            let mut pane = Tem::new(page, window, cx);
             pane.workspace = Some(parent);
             pane
         })
@@ -119,7 +147,7 @@ impl Workspace {
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let tab = &mut self.tabs[self.active];
         let old = tab.current().read(cx);
-        if old.dialog_open() || !old.composition.text.is_empty() {
+        if self.confirming_exit || old.dialog_open() || !old.composition.text.is_empty() {
             return;
         }
         self.drag = None;
@@ -128,29 +156,104 @@ impl Workspace {
             action => action,
         };
         match action {
-            Action::Split(axis) if tab.panes.len() < MAX_PANES => {
-                tab.split(axis, Self::pane(window, cx));
+            Action::Split(axis)
+                if tab.panes.len() < MAX_PANES && matches!(old.page, Page::Terminal) =>
+            {
+                tab.split(axis, Self::pane(Page::Terminal, window, cx));
             }
             Action::Focus(index) if index < tab.panes.len() => tab.focused = index,
             Action::ClosePane(index) if index < tab.panes.len() => tab.close(index),
             Action::New => {
-                self.tabs.push(Tab::new(Self::pane(window, cx)));
+                self.tabs
+                    .push(Tab::new(Self::pane(Page::Terminal, window, cx)));
                 self.active = self.tabs.len() - 1;
             }
-            Action::Select(index) if index < self.tabs.len() => self.active = index,
+            Action::Settings => {
+                if !matches!(old.page, Page::Settings(_)) {
+                    self.previous = Some(tab.current().downgrade());
+                }
+                self.active = if let Some(i) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| matches!(tab.current().read(cx).page, Page::Settings(_)))
+                {
+                    i
+                } else {
+                    let page = cx.new(|cx| SettingsPage::new(window, cx));
+                    self.tabs
+                        .push(Tab::new(Self::pane(Page::Settings(page), window, cx)));
+                    self.tabs.len() - 1
+                };
+            }
+            Action::Terminal | Action::Bookmarks | Action::Files | Action::Connect => {
+                let index = self
+                    .previous_tab()
+                    .filter(|&i| {
+                        !matches!(self.tabs[i].current().read(cx).page, Page::Settings(_))
+                            && (!matches!(action, Action::Terminal)
+                                || matches!(self.tabs[i].current().read(cx).page, Page::Terminal))
+                    })
+                    .or_else(|| {
+                        self.tabs
+                            .iter()
+                            .rposition(|tab| matches!(tab.current().read(cx).page, Page::Terminal))
+                    });
+                let target = if matches!(action, Action::Connect) {
+                    Action::New
+                } else {
+                    index.map_or(Action::New, Action::Select)
+                };
+                self.act(target, window, cx);
+                self.tabs[self.active]
+                    .current()
+                    .update(cx, |tem, cx| match action {
+                        Action::Bookmarks if tem.bookmarks.is_none() => {
+                            tem.open_bookmarks(window, cx)
+                        }
+                        Action::Files if !tem.files_open => tem.toggle_files(window, cx),
+                        Action::Connect => tem.open_host_dialog(window, cx),
+                        _ => {}
+                    });
+                return;
+            }
+            Action::Select(index) if index < self.tabs.len() => {
+                if index != self.active
+                    && matches!(self.tabs[index].current().read(cx).page, Page::Settings(_))
+                {
+                    self.previous = Some(self.tabs[self.active].current().downgrade());
+                }
+                self.active = index;
+            }
             Action::CloseTab(index) if index < self.tabs.len() => {
                 if self.tabs.len() == 1 {
-                    window.remove_window();
-                    return;
-                }
-                self.tabs.remove(index);
-                if index < self.active || self.active == self.tabs.len() {
-                    self.active -= 1;
+                    let replacement = match preferences::current().last_tab {
+                        LastTab::Terminal => Page::Terminal,
+                        LastTab::Welcome => Page::Welcome,
+                        LastTab::Quit => {
+                            self.request_exit(window, cx);
+                            return;
+                        }
+                    };
+                    self.tabs[0] = Tab::new(Self::pane(replacement, window, cx));
+                } else {
+                    let restore = index == self.active && matches!(old.page, Page::Settings(_));
+                    self.tabs.remove(index);
+                    if index < self.active || self.active == self.tabs.len() {
+                        self.active -= 1;
+                    }
+                    if restore && let Some(i) = self.previous_tab() {
+                        self.active = i;
+                    }
                 }
             }
             _ => return,
         }
         let pane = self.tabs[self.active].current().read(cx);
+        if let Page::Settings(page) = &pane.page {
+            page.clone().update(cx, |page, cx| page.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let focus = pane
             .find
             .as_ref()
@@ -162,14 +265,42 @@ impl Workspace {
         cx.notify();
     }
 
+    fn previous_tab(&self) -> Option<usize> {
+        let pane = self.previous.as_ref()?.upgrade()?;
+        self.tabs.iter().position(|tab| tab.panes.contains(&pane))
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let mods = key.modifiers;
+        let tab = &self.tabs[self.active];
+        if key.key == "escape"
+            && mods == Default::default()
+            && let Page::Settings(page) = &tab.current().read(cx).page
+            && !page.read(cx).should_handle_escape()
+        {
+            if !event.is_held {
+                self.act(Action::CloseTab(self.active), window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if !mods.control || mods.platform {
             return;
         }
-        let tab = &self.tabs[self.active];
         let action = match (key.key.as_str(), mods.shift, mods.alt) {
+            // Some input methods consume Ctrl+, before GPUI receives it.
+            // Windows can report Shift+comma as '<' with Shift cleared.
+            ("," | "comma" | "，" | "<", _, false) => Action::Settings,
+            ("e", true, false) if matches!(tab.current().read(cx).page, Page::Settings(_)) => {
+                Action::Files
+            }
+            ("b", true, false) if matches!(tab.current().read(cx).page, Page::Settings(_)) => {
+                Action::Bookmarks
+            }
+            ("h", true, false) if matches!(tab.current().read(cx).page, Page::Settings(_)) => {
+                Action::Connect
+            }
             ("t", true, false) => Action::New,
             ("w", true, false) => Action::ClosePane(tab.focused),
             ("d", true, false) => Action::Split(Axis::Right),
@@ -234,11 +365,13 @@ impl Tem {
             let count = group.panes.len();
             let label = match &tab.remote {
                 Some(r) => format!("{}@{}", r.target.username, r.target.address),
+                None if matches!(tab.page, Page::Settings(_)) => tr("设置", "Settings").to_owned(),
+                None if matches!(tab.page, Page::Welcome) => tr("欢迎", "Welcome").to_owned(),
                 None if count > 1 => tr(
                     format!("终端组 {}", index + 1),
                     format!("Terminal Group {}", index + 1),
                 ),
-                None => format!("{SHELL} {}", index + 1),
+                None => format!("{} {}", tab.shell_name, index + 1),
             };
             let title = if count > 1 {
                 tr(
@@ -272,6 +405,8 @@ impl Tem {
                     .child(icon(
                         if tab.remote.is_some() {
                             Icon::Host
+                        } else if matches!(tab.page, Page::Settings(_)) {
+                            Icon::Settings
                         } else {
                             Icon::Terminal
                         },
@@ -334,6 +469,9 @@ impl Tem {
                 tr("向下拆分  Ctrl+Shift+S", "Split Down  Ctrl+Shift+S"),
             ),
         ] {
+            if !matches!(self.page, Page::Terminal) {
+                break;
+            }
             let hint = if enabled {
                 title
             } else {

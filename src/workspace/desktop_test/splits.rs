@@ -69,7 +69,7 @@ async fn layout(
     panic!("pane geometry or SSH dimensions did not settle: {bounds:?}");
 }
 
-fn pointer(handle: Handle, cx: &mut AsyncApp, start: Point<Pixels>, end: Point<Pixels>) {
+pub(super) fn pointer(handle: Handle, cx: &mut AsyncApp, start: Point<Pixels>, end: Point<Pixels>) {
     let dispatch = |cx: &mut AsyncApp, event| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
@@ -242,5 +242,6 @@ pub(super) async fn exercise(cx: &mut AsyncApp) {
     echo(handle, cx, 0, "left-survived").await;
     press(handle, cx, "ctrl-shift-w").await;
     left.recv().await.expect("last SSH connection leaked");
+    handle.update(cx, |_, w, _| w.remove_window()).unwrap();
     println!("Nested SSH splits, drag, resize, mouse and keyboard focus, independent close OK");
 }
