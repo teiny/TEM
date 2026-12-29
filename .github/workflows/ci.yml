@@ -1,0 +1,72 @@
+name: Desktop build
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26-intel, ubuntu-24.04]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+            libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev \
+            libxkbcommon-x11-dev libvulkan1 vim
+
+      - name: Build TEM
+        run: cargo build --locked
+
+      - name: Test terminal and isolated SSH channels
+        run: cargo test --locked
+
+      - name: Check Apple Silicon targets
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo check --locked --all-targets --target aarch64-apple-darwin
+
+      - name: Test full-screen Vim over SSH
+        if: runner.os == 'Linux'
+        run: cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact --nocapture
+
+      - name: Test Windows PowerShell with ConPTY
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --locked --bin tem -- --ignored --skip desktop_round_trip --skip vim_over_ssh --test-threads=1
+
+      - name: Build and check the per-user MSI
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted' && github.event_name == 'push'
+        shell: pwsh
+        env:
+          TEM_RUNNER: ${{ runner.environment }}
+        run: |
+          cargo fetch --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/windows/notices.ps1
+          $msi = ./packaging/windows/build-msi.ps1
+          $tests = cargo test --locked --bin tem --no-run --message-format=json |
+            ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.profile.test -and $_.executable }
+          if ($LASTEXITCODE -or @($tests).Count -ne 1) { throw 'Missing desktop test binary' }
+          # Only on the disposable hosted Windows VM, after the last Cargo command.
+          if ($env:TEM_RUNNER -ne 'github-hosted') { throw 'Expected a disposable runner' }
+          rustup self uninstall -y
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/windows/test-msi.ps1 -Package $msi.FullName -Harness $tests.executable
