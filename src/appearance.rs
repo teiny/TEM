@@ -7,6 +7,9 @@ use crate::preferences::{
 use gpui::{App, Pixels, Rgba, Window, WindowAppearance, WindowBackgroundAppearance};
 use std::cell::{Cell, RefCell};
 
+#[cfg(windows)]
+mod windows;
+
 pub(crate) const SYSTEM_FONT: &str = if cfg!(windows) {
     "Consolas"
 } else if cfg!(target_os = "macos") {
@@ -18,6 +21,7 @@ pub(crate) const SYSTEM_FONT: &str = if cfg!(windows) {
 thread_local! {
     static LIGHT: Cell<bool> = const { Cell::new(false) };
     static SCALE: Cell<f32> = const { Cell::new(1.) };
+    static BATCH_ASCII: Cell<bool> = const { Cell::new(true) };
     static METRICS: Cell<(f32,f32)> = const { Cell::new((9.,21.)) };
     static FACE: RefCell<gpui::SharedString> = RefCell::new(SYSTEM_FONT.into());
     static FONT_SIZE: Cell<Pixels> = const {Cell::new(gpui::px(16.))};
@@ -58,6 +62,57 @@ fn light_color(color: u32) -> u32 {
         0x37332b => 0xfff4cd,
         _ => color,
     }
+}
+
+/// Keep localized family aliases together, even when GPUI only reports one.
+pub(crate) fn font_names(cx: &App) -> Vec<Vec<String>> {
+    let names = cx.text_system().all_font_names();
+    #[cfg(windows)]
+    let mut families = windows::families();
+    #[cfg(not(windows))]
+    let mut families: Vec<Vec<String>> = Vec::new();
+    let aliases: std::collections::HashSet<_> = families
+        .iter()
+        .flatten()
+        .map(|s| s.to_lowercase())
+        .collect();
+    families.extend(
+        names
+            .into_iter()
+            .filter(|s| !aliases.contains(&s.to_lowercase()))
+            .map(|s| vec![s]),
+    );
+    families
+}
+
+/// Never save a silent GPUI fallback as the user's chosen family. In particular,
+/// the platform may resolve a family by an alias absent from all_font_names().
+pub(crate) fn font_available(cx: &App, name: &str) -> bool {
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
+        return false;
+    }
+    let system = cx.text_system();
+    let id = system.resolve_font(&gpui::font(name.to_owned()));
+    if system
+        .get_font_for_id(id)
+        .is_some_and(|font| font.family.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    // Font ids may be shared between aliases on other platforms.
+    #[cfg(not(windows))]
+    if system
+        .all_font_names()
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn batch_ascii() -> bool {
+    BATCH_ASCII.get()
 }
 
 pub(crate) fn monospace_width(cx: &App, name: &str, size: Pixels) -> Option<f32> {
@@ -114,15 +169,24 @@ pub(crate) fn apply(window: &mut Window, cx: &App) {
         WindowBackgroundAppearance::Opaque
     });
     let size = px(a.size as f32);
-    let family = if !a.font.is_empty()
-        && cx.text_system().all_font_names().contains(&a.font)
-        && monospace_width(cx, &a.font, size).is_some()
-    {
+    let family = if font_available(cx, &a.font) {
         a.font.clone()
     } else {
         SYSTEM_FONT.to_owned()
     };
-    let width = monospace_width(cx, &family, size).unwrap_or(size / gpui::px(1.) * 0.5625);
+    let fixed = monospace_width(cx, &family, size);
+    BATCH_ASCII.set(fixed.is_some());
+    let width = fixed.unwrap_or_else(|| {
+        let system = cx.text_system();
+        let id = system.resolve_font(&gpui::font(family.clone()));
+        // Reserve a full cell for wide Latin glyphs when widths vary.
+        ['0', 'M', 'W', '@']
+            .into_iter()
+            .filter_map(|ch| system.advance(id, size, ch).ok())
+            .map(|s| s.width / gpui::px(1.))
+            .fold(size / gpui::px(1.) * 0.5625, f32::max)
+            .ceil()
+    });
     let height = size / gpui::px(1.) * a.line_height as f32 / 100.;
     METRICS.set((width.round().max(1.), height.round().max(1.)));
     FACE.set(family.into());

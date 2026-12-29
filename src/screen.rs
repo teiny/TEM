@@ -276,6 +276,7 @@ impl Screen {
         let mut start = bounds.origin;
         let style = preferences::appearance();
         let palette = style.scheme.palette();
+        let batch_ascii = appearance::batch_ascii();
         let mut ink = palette.fg;
         let mut next = None;
         for cell in content.display_iter {
@@ -304,7 +305,8 @@ impl Screen {
                 continue;
             }
             // Keep ASCII batches on their grid. A fallback glyph can span two cells.
-            if next != Some(p) || fg != ink || !cell.c.is_ascii() || cell.zerowidth().is_some() {
+            let batch = batch_ascii && cell.c.is_ascii() && cell.zerowidth().is_none();
+            if next != Some(p) || fg != ink || !batch {
                 paint_text(
                     std::mem::take(&mut run),
                     start,
@@ -316,7 +318,7 @@ impl Screen {
                 start = origin;
                 ink = fg;
             }
-            if cell.c.is_ascii() && cell.zerowidth().is_none() {
+            if batch {
                 run.push(cell.c);
                 next = Some(CellPoint::new(p.line, p.column + 1));
             } else {

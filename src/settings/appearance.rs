@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    appearance::{SYSTEM_FONT, monospace_width},
-    preferences::appearance::{Appearance, Cursor, Scheme, Theme},
-};
+use crate::preferences::appearance::{Appearance, Cursor, Scheme, Theme};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum OptionId {
@@ -55,8 +52,8 @@ impl OptionId {
                 "Set the terminal background, foreground, selection and ANSI colors.",
             ),
             Self::Font => (
-                "选择本机等宽字体。字体不可用时使用平台默认字体。",
-                "Select an installed monospace family. Missing fonts use the platform default.",
+                "搜索和预览本机字体，推荐使用等宽字体。",
+                "Search and preview installed fonts. A monospace family is recommended.",
             ),
             Self::Size => (
                 "以逻辑像素为单位，同时调整终端行列数。",
@@ -112,12 +109,7 @@ impl OptionId {
         }
     }
 
-    pub(super) fn control(
-        self,
-        s: &Settings,
-        fonts: Option<&[String]>,
-        cx: &Context<SettingsPage>,
-    ) -> Div {
+    pub(super) fn control(self, s: &Settings, cx: &Context<SettingsPage>) -> Div {
         let a = &s.appearance;
         match self {
             Self::Theme => choices(
@@ -170,7 +162,7 @@ impl OptionId {
                         }))
                 }),
             ),
-            Self::Font => font_picker(a, fonts, cx),
+            Self::Font => fonts::button_for(a, cx),
             Self::Size => number(a.size, 10, 36, 1, |s, v| s.appearance.size = v, cx),
             Self::Height => number(
                 a.line_height,
@@ -200,74 +192,4 @@ impl OptionId {
             ),
         }
     }
-}
-
-fn font_picker(a: &Appearance, fonts: Option<&[String]>, cx: &Context<SettingsPage>) -> Div {
-    let selected = if a.font.is_empty() {
-        SYSTEM_FONT
-    } else {
-        &a.font
-    };
-    let family = crate::appearance::face();
-    let text = if family == selected {
-        family.to_string()
-    } else {
-        format!("{selected} → {family}")
-    };
-    let mut picker = div().flex().flex_col().gap_1().child(
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(
-                button(tr("选择字体…", "Choose Font…"), false).on_click(cx.listener(
-                    |page, _, _, cx| {
-                        page.fonts = if page.fonts.is_some() {
-                            None
-                        } else {
-                            Some(
-                                cx.text_system()
-                                    .all_font_names()
-                                    .into_iter()
-                                    .filter(|name| {
-                                        !name.starts_with('@')
-                                            && monospace_width(cx, name, gpui::px(16.)).is_some()
-                                    })
-                                    .collect(),
-                            )
-                        };
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(text),
-    );
-    if let Some(fonts) = fonts {
-        picker = picker.child(
-            div()
-                .id("font-list")
-                .max_h(px(190.))
-                .overflow_y_scroll()
-                .bg(rgb(0x252526))
-                .children(fonts.iter().enumerate().map(|(index, name)| {
-                    let name = name.clone();
-                    div()
-                        .id(("family", index))
-                        .px_2()
-                        .py_1()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(rgb(0x37373d)))
-                        .font_family(name.clone())
-                        .child(format!("{name}   Aa0  I1l"))
-                        .on_click(cx.listener(move |page, _, _, cx| {
-                            let mut s = preferences::current();
-                            s.appearance.font = name.clone();
-                            page.fonts = None;
-                            page.save(s, cx);
-                        }))
-                })),
-        );
-    }
-    picker
 }

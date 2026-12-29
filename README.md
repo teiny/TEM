@@ -99,7 +99,9 @@ In **Settings → Appearance**, choose Dark (default), Light or System for menus
 The terminal uses **VS Code Dark** by default. Click a swatch to switch to **One Dark**,
 **Dracula**, **Solarized Dark** or **GitHub Light** independently of the interface.
 
-- **Font and line height** — Use **Choose Font…** to preview installed monospace fonts. TEM uses the platform default if a font is unavailable. Choose a size of 10–36 logical pixels and a line height of 100–200% of that size. The defaults are 16 and 130%.
+- **Terminal font** — Open **Choose Font…** to search all installed families. Windows also matches localized names, such as `Sarasa Mono SC` and `等距更纱黑体 SC`. **Monospace only** is an optional width check. Turn it off if your font is missing. If there are no matches, enter the full family name and press Enter to try loading it.
+- **Preview and apply** — Click a row or use ↑ and ↓ to preview. Double-click, press Enter, or click **Apply** to save. Esc returns to your previous settings search without saving. TEM places variable-width characters on a fixed grid and falls back to the platform default if a saved font is unavailable.
+- **Size and line height** — Choose a size of 10–36 logical pixels and a line height of 100–200% of that size. The defaults are 16 and 130%.
 - **Cursor** — Choose a bar (default), block or underline. Blinking is off by default and applies only to the focused terminal.
 - **Zoom and opacity** — Interface zoom scales both the workspace and terminal from 80% to 200%. Window opacity ranges from 50% to 100% (fully opaque) and depends on system compositor support.
 

@@ -2,6 +2,7 @@
 //! render so the status-bar language switch and backup restores stay in sync.
 mod appearance;
 mod files;
+mod fonts;
 mod interaction;
 mod network;
 mod search;
@@ -207,7 +208,7 @@ impl Item {
 }
 
 pub(crate) struct SettingsPage {
-    fonts: Option<Vec<String>>,
+    fonts: Option<fonts::Picker>,
     focus: FocusHandle,
     search: search::Search,
     section: Section,
@@ -238,7 +239,7 @@ impl SettingsPage {
     }
 
     pub(crate) fn should_handle_escape(&self) -> bool {
-        self.search.marked.is_some() || self.confirm_reset.is_some()
+        self.fonts.is_some() || self.search.marked.is_some() || self.confirm_reset.is_some()
     }
 
     #[cfg(all(test, windows))]
@@ -487,9 +488,9 @@ fn path_label(path: &str) -> Stateful<Div> {
         .child(path.to_owned())
 }
 
-fn control(item: Item, s: &Settings, fonts: Option<&[String]>, cx: &Context<SettingsPage>) -> Div {
+fn control(item: Item, s: &Settings, cx: &Context<SettingsPage>) -> Div {
     match item {
-        Item::Appearance(item) => item.control(s, fonts, cx),
+        Item::Appearance(item) => item.control(s, cx),
         Item::Interaction(item) => item.control(s, cx),
         Item::Network(item) => item.control(s, cx),
         Item::Files(item) => item.control(s, cx),
@@ -622,12 +623,7 @@ fn link(text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn row(
-    item: Item,
-    settings: &Settings,
-    fonts: Option<&[String]>,
-    cx: &Context<SettingsPage>,
-) -> Stateful<Div> {
+fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<Div> {
     let changed = item.modified(settings);
     let (zh, en) = item.title();
     let (detail, description) = item.description();
@@ -671,7 +667,7 @@ fn row(
                 .text_color(rgb(0xb5b5b5))
                 .child(tr(detail, description)),
         )
-        .child(control(item, settings, fonts, cx))
+        .child(control(item, settings, cx))
 }
 
 impl SettingsPage {
@@ -733,7 +729,6 @@ impl SettingsPage {
                     })
                     .on_click(cx.listener(move |page, _, window, cx| {
                         page.section = section;
-                        page.fonts = None;
                         page.confirm_reset = None;
                         page.scroll.set_offset(Default::default());
                         page.focus(window, cx);
@@ -801,6 +796,9 @@ impl SettingsPage {
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = preferences::current();
+        if let Some(picker) = &self.fonts {
+            return picker.render(self, &settings, window, cx);
+        }
         let wide = window.viewport_size().width >= px(690.);
         let results: Vec<_> = Item::all()
             .filter(|item| {
@@ -830,11 +828,7 @@ impl Render for SettingsPage {
                 };
                 d.child(div().p_3().text_color(rgb(MUTED)).child(msg))
             })
-            .children(
-                results
-                    .iter()
-                    .map(|&item| row(item, &settings, self.fonts.as_deref(), cx)),
-            );
+            .children(results.iter().map(|&item| row(item, &settings, cx)));
         div()
             .size_full()
             .flex()

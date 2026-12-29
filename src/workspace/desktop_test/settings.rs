@@ -63,6 +63,7 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
             });
         })
         .unwrap();
+    exercise_fonts(handle, cx).await;
     press(handle, cx, "escape").await;
     press(handle, cx, "ctrl-shift-t").await;
     wait(
@@ -283,4 +284,65 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
         .expect("resumed connection leaked");
     preferences::test_root(None);
     println!("Welcome, settings gear, Ctrl+comma, IME, CMD, last tab and terminal focus OK");
+}
+
+async fn exercise_fonts(handle: Handle, cx: &mut AsyncApp) {
+    use crate::appearance;
+    let page = handle
+        .update(cx, |ws, _, cx| {
+            let Page::Settings(page) = &ws.tabs[ws.active].current().read(cx).page else {
+                panic!("missing settings");
+            };
+            page.clone()
+        })
+        .unwrap();
+    let search = |cx: &mut AsyncApp, name: &str| {
+        handle
+            .update(cx, |_, w, cx| {
+                page.update(cx, |page, cx| {
+                    assert_eq!(page.query(), "目录");
+                    page.open_fonts(w, cx);
+                    assert!(page.should_handle_escape());
+                    page.replace_text_in_range(None, name, w, cx);
+                })
+            })
+            .unwrap();
+    };
+    search(cx, "Missing TEM Test Font");
+    press(handle, cx, "enter").await;
+    assert!(cx.update(|cx| page.read(cx).should_handle_escape()));
+    press(handle, cx, "escape").await;
+    search(cx, "");
+    press(handle, cx, "down").await;
+    press(handle, cx, "escape").await;
+    assert!(preferences::appearance().font.is_empty());
+
+    // An installed proportional family must still apply even though the
+    // optional monospace check rejects it. Keep this independent of user fonts.
+    search(cx, "Arial");
+    press(handle, cx, "enter").await;
+    preferences::init();
+    assert_eq!(preferences::appearance().font, "Arial");
+    assert_eq!(appearance::face(), "Arial");
+    assert!(!appearance::batch_ascii());
+
+    if cx.update(|cx| {
+        appearance::font_names(cx)
+            .iter()
+            .any(|names| names.iter().any(|n| n == "等距更纱黑体 SC"))
+    }) {
+        search(cx, "等距更纱黑体 SC");
+        press(handle, cx, "enter").await;
+        preferences::init();
+        assert_eq!(preferences::appearance().font, "Sarasa Mono SC");
+        assert_eq!(appearance::face(), "Sarasa Mono SC");
+        println!("Applied Sarasa Mono SC via localized family name");
+    }
+    search(cx, "Consolas");
+    press(handle, cx, "enter").await;
+    assert!(preferences::appearance().font.is_empty());
+    assert_eq!(appearance::face(), "Consolas");
+    assert!(appearance::batch_ascii());
+    assert_eq!(cx.update(|cx| page.read(cx).query().to_owned()), "目录");
+    println!("Font picker search, cancel, missing family, proportional grid and profile reload OK");
 }

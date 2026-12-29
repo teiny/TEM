@@ -54,7 +54,11 @@ impl Search {
 
 impl SettingsPage {
     fn updated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll.set_offset(Default::default());
+        if let Some(picker) = &mut self.fonts {
+            picker.filter(&self.search.text);
+        } else {
+            self.scroll.set_offset(Default::default());
+        }
         self.confirm_reset = None;
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
@@ -73,6 +77,10 @@ impl SettingsPage {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
         let command = mods.control || mods.platform;
+        if self.fonts.is_some() && self.font_key(key, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let text = &self.search.text;
         let range = self.search.selection.clone();
         let left = text.floor_char_boundary(range.start.saturating_sub(1));
@@ -187,11 +195,14 @@ impl SettingsPage {
                             .child(text[range.end..].to_owned()),
                     )
                     .when(text.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_color(rgb(MUTED))
-                                .child(tr("搜索设置", "Search settings")),
-                        )
+                        d.child(div().text_color(rgb(MUTED)).child(if self.fonts.is_some() {
+                            tr(
+                                "搜索字体名称或输入完整字体族名",
+                                "Search fonts or type a full family name",
+                            )
+                        } else {
+                            tr("搜索设置", "Search settings")
+                        }))
                     }),
             )
             .child(
