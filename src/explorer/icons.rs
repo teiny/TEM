@@ -12,7 +12,6 @@ pub(crate) enum Icon {
     Settings,
     Remote,
     Host,
-    Sidebar,
     SplitRight,
     SplitDown,
     Minimize,
@@ -119,10 +118,6 @@ pub(crate) fn icon(kind: Icon, size: f32, color: u32) -> impl IntoElement {
                     line(2, 4, &[(22, 4), (22, 17), (2, 17), (2, 4)]);
                     line(12, 17, &[(12, 21)]);
                     line(6, 21, &[(18, 21)]);
-                }
-                Icon::Sidebar => {
-                    line(2, 3, &[(22, 3), (22, 21), (2, 21), (2, 3)]);
-                    line(9, 3, &[(9, 21)]);
                 }
                 Icon::SplitRight | Icon::SplitDown => {
                     line(3, 4, &[(21, 4), (21, 20), (3, 20), (3, 4)]);

@@ -15,7 +15,9 @@ mod vim_tests;
 
 use std::{fmt, net::IpAddr, sync::Arc, time::Duration};
 
-use crate::preferences::network::{self, Network};
+#[cfg(test)]
+use crate::preferences::network;
+use crate::preferences::network::Network;
 use anyhow::{Result, ensure};
 use async_channel::{Receiver, Sender, bounded};
 use russh::{
@@ -290,17 +292,22 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
+    #[cfg(test)]
     pub fn with_store(endpoint: Endpoint, store: HostStore) -> Result<Self, Failure> {
-        Self::start(endpoint, store, None)
+        Self::start(endpoint, store, None, network::current())
     }
 
+    #[cfg(test)]
     pub fn via_jump(endpoint: Endpoint, store: HostStore, jump: Jump) -> Result<Self, Failure> {
-        Self::start(endpoint, store, Some(jump))
+        Self::start(endpoint, store, Some(jump), network::current())
     }
 
-    fn start(endpoint: Endpoint, store: HostStore, jump: Option<Jump>) -> Result<Self, Failure> {
-        // Preferences live on the foreground thread, not on the SSH worker.
-        let settings = network::current();
+    pub(crate) fn start(
+        endpoint: Endpoint,
+        store: HostStore,
+        jump: Option<Jump>,
+        settings: Network,
+    ) -> Result<Self, Failure> {
         let (prompts, questions) = bounded(1);
         let (tx, result) = bounded(1);
         spawn_worker(async move {

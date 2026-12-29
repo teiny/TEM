@@ -9,6 +9,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use tempfile::NamedTempFile;
 
+use super::terminal::TerminalOverrides;
 use crate::ssh::Endpoint;
 
 const VERSION: u8 = 1;
@@ -28,6 +29,8 @@ pub(crate) struct Bookmark {
     pub jump: Option<JumpBookmark>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub directory: String,
+    #[serde(default, skip_serializing_if = "TerminalOverrides::is_empty")]
+    pub terminal: TerminalOverrides,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -41,6 +44,7 @@ pub(crate) struct JumpBookmark {
 
 impl Bookmark {
     pub(super) fn normalize(&mut self) -> Result<()> {
+        self.terminal.validate()?;
         self.name = required(&self.name)?.to_owned();
         normalize_host(
             &mut self.address,

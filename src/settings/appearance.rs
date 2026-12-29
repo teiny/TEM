@@ -44,12 +44,12 @@ impl OptionId {
     pub(super) fn description(self) -> (&'static str, &'static str) {
         match self {
             Self::Theme => (
-                "应用于菜单、侧栏和标签页，终端配色可独立选择。",
-                "Applies to menus, sidebars and tabs. Terminal colors are independent.",
+                "应用于工作区和跟随主题的终端。",
+                "Applies to the workspace and terminals that follow the theme.",
             ),
             Self::Palette => (
-                "设置终端背景、文字、选区和 ANSI 颜色。",
-                "Set the terminal background, foreground, selection and ANSI colors.",
+                "默认随界面主题切换深浅配色。选择具体方案可固定终端背景、文字、选区和 ANSI 颜色。",
+                "Follow the theme by default, or select a fixed scheme for the terminal background, text, selections and ANSI colors.",
             ),
             Self::Font => (
                 "搜索和预览本机字体，推荐使用等宽字体。",
@@ -85,7 +85,9 @@ impl OptionId {
     pub(super) fn keywords(self) -> &'static str {
         match self {
             Self::Theme => "深色 浅色 跟随系统 dark light system",
-            Self::Palette => "VS Code Dark One Dark Dracula Solarized GitHub Light",
+            Self::Palette => {
+                "自动 跟随主题 auto follow theme VS Code Dark One Dark Dracula Solarized GitHub Light"
+            }
             Self::Font => "Consolas Menlo monospace 等宽字体",
             Self::Cursor => "block bar underline 方块 竖线 下划线",
             Self::Opacity => "transparency 透明",
@@ -124,6 +126,7 @@ impl OptionId {
             ),
             Self::Palette => div().flex().flex_wrap().gap_2().children(
                 [
+                    (Scheme::Auto, tr("跟随主题", "Follow Theme")),
                     (Scheme::CodeDark, "VS Code Dark"),
                     (Scheme::OneDark, "One Dark"),
                     (Scheme::Dracula, "Dracula"),

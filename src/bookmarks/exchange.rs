@@ -31,13 +31,14 @@ pub(super) struct Preview {
 }
 
 // A renamed bookmark is still the same connection. Preserve distinct routes,
-// remote starting directories and explicitly chosen TEM identity paths.
+// remote starting directories, key paths and per-bookmark terminal settings.
 fn identity(item: &Bookmark) -> impl Eq + Hash + '_ {
     (
         &item.group,
         &item.address,
         &item.username,
         &item.directory,
+        item.terminal,
         &item.key_path,
         item.jump
             .as_ref()

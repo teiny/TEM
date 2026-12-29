@@ -130,6 +130,8 @@ fn encrypted_round_trip_rekeys_credentials_and_migrates_both_logins() -> Result<
         public
     );
     let current = &book.items()[0];
+    assert_eq!(current.terminal, b.terminal);
+    assert_eq!(current.terminal.keepalive, Some(0));
     let path = current.key_path.as_ref().unwrap();
     assert!(path.starts_with(target.join("restored-keys")));
     assert!(!first.exists());
@@ -184,6 +186,30 @@ fn legacy_backup_overwrites_preferences_but_preserves_its_language() -> Result<(
             ..Settings::default()
         }
     );
+    Ok(())
+}
+
+#[test]
+fn old_default_palette_follows_the_theme_without_resetting_saved_choices() -> Result<()> {
+    use preferences::appearance::{Scheme, Theme};
+    let dir = tempfile::tempdir()?;
+    let mut data = blank();
+    data["version"] = json!(2);
+    data.as_object_mut().unwrap().remove("language");
+    data["settings"] = json!({
+        "language":"zh-CN",
+        "startup":"terminal",
+        "appearance":{"theme":"light","scheme":"code-dark","blink":false},
+    });
+    let restored = preview(dir.path(), &data)?.settings;
+    assert_eq!(restored.language, Language::Chinese);
+    assert_eq!(restored.startup, Startup::Terminal);
+    assert_eq!(restored.appearance.theme, Theme::Light);
+    assert_eq!(restored.appearance.scheme, Scheme::Auto);
+    assert!(!restored.appearance.blink);
+    data["settings"]["appearance"]["scheme"] = json!("dracula");
+    let explicit = preview(dir.path(), &data)?.settings;
+    assert_eq!(explicit.appearance.scheme, Scheme::Dracula);
     Ok(())
 }
 
@@ -290,6 +316,13 @@ fn no_writes_on_invalid_data_or_changed_profile() -> Result<()> {
         (
             "bookmarks",
             json!({"version":1, "groups":[".."],"items":[]}),
+        ),
+        (
+            "bookmarks",
+            json!({"version":1, "groups":[], "items":[{
+                "name":"test", "address":"host", "username":"alice",
+                "terminal":{"max_missed":0}
+            }]}),
         ),
     ];
     for (field, value) in bad {

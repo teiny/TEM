@@ -187,9 +187,12 @@ async fn installed_desktop_round_trip() {
         let dpi = unsafe { GetDpiForWindow(app.window) } as i32;
         assert!(dpi > 0 && bounds.right * 96 >= 640 * dpi);
 
-        // Open Explorer first. Its SFTP listing requires an authenticated shell.
+        // Fresh installs start on Welcome. Focus a terminal first so Explorer
+        // and the manual SSH dialog belong to the same tab.
+        app.click(24 * dpi / 96, 107 * dpi / 96).await;
         app.click(24 * dpi / 96, 59 * dpi / 96).await;
-        app.click(bounds.right / 2, 17 * dpi / 96).await;
+        app.click(24 * dpi / 96, bounds.bottom - 11 * dpi / 96)
+            .await;
         app.submit(&address).await;
         let (stream, _) = timeout(Duration::from_secs(8), listener.accept())
             .await

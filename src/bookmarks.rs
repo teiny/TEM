@@ -8,6 +8,7 @@ mod exchange;
 mod input;
 mod panel;
 mod store;
+pub(crate) mod terminal;
 mod tree;
 pub(crate) mod vault;
 pub(crate) mod vault_file;
@@ -62,10 +63,48 @@ pub(crate) struct BookmarkDialog {
     error: Option<&'static str>,
     notice: Option<&'static str>,
     choosing_group: bool,
+    parameters_open: bool,
     protected: backup::Form,
 }
 
 impl Tem {
+    pub(crate) fn local_book(&self) -> anyhow::Result<Book> {
+        #[cfg(all(test, windows))]
+        if let Some(root) = &self.bookmark_test_root {
+            return Book::open(root.join("bookmarks.json"));
+        }
+        Book::local()
+    }
+
+    pub(crate) fn draft_bookmark(
+        &mut self,
+        bookmark: Bookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bookmarks.is_none() {
+            self.open_bookmarks(window, cx);
+        }
+        if let Some(dialog) = self.bookmarks.clone() {
+            // Editing also updates the parent pane's modal state.
+            window.defer(cx, move |window, cx| {
+                dialog.update(cx, |dialog, cx| {
+                    if dialog.mode == Mode::List
+                        && let Some(book) = &dialog.book
+                    {
+                        // Reopening an unchanged profile must not create a second
+                        // indistinguishable identity and disable URI auto-login.
+                        let existing = book.items().iter().position(|item| *item == bookmark);
+                        dialog.draft = bookmark;
+                        dialog.mode(Mode::Edit(existing), cx);
+                        dialog.focus_field(Field::Name);
+                        window.focus(&dialog.focus, cx);
+                    }
+                });
+            });
+        }
+    }
+
     pub(crate) fn open_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.page, crate::Page::Settings(_)) {
             return self.show_bookmarks(window, cx);
@@ -79,13 +118,7 @@ impl Tem {
             if self.files_open {
                 self.toggle_files(window, cx);
             }
-            #[cfg(all(test, windows))]
-            let book = self
-                .bookmark_test_root
-                .as_ref()
-                .map_or_else(Book::local, |root| Book::open(root.join("bookmarks.json")));
-            #[cfg(not(all(test, windows)))]
-            let book = Book::local();
+            let book = self.local_book();
             self.bookmarks = Some(BookmarkDialog::open(book, window, cx));
         }
         window.invalidate_character_coordinates();
@@ -122,6 +155,7 @@ impl BookmarkDialog {
                 error: None,
                 notice: None,
                 choosing_group: false,
+                parameters_open: false,
                 protected: Default::default(),
             };
             dialog.filter();
@@ -223,6 +257,7 @@ impl BookmarkDialog {
         self.notice = None;
         self.mode = mode;
         self.choosing_group = false;
+        self.parameters_open = false;
         let _ = self.parent.update(cx, |tem, cx| {
             tem.bookmark_modal = mode != Mode::List;
             cx.notify();

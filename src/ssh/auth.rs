@@ -32,29 +32,31 @@ enum Role {
 }
 
 impl LoginAttempt {
+    #[cfg(test)]
     pub fn with_store(endpoint: Endpoint, store: HostStore, login: Login) -> Result<Self, Failure> {
-        Self::start(endpoint, store, login, None)
+        Self::start(endpoint, store, login, None, network::current())
     }
 
+    #[cfg(test)]
     pub fn via_jump(
         endpoint: Endpoint,
         store: HostStore,
         login: Login,
         jump: Jump,
     ) -> Result<Self, Failure> {
-        Self::start(endpoint, store, login, Some(jump))
+        Self::start(endpoint, store, login, Some(jump), network::current())
     }
 
-    fn start(
+    pub(crate) fn start(
         endpoint: Endpoint,
         store: HostStore,
         login: Login,
         jump: Option<Jump>,
+        settings: Network,
     ) -> Result<Self, Failure> {
         let (tx, events) = bounded(1);
         let (open, mut requested) = oneshot::channel();
         let direct = jump.is_none();
-        let settings = network::current();
         // Leave the handshake and authentication budget intact for slow links.
         let limit = Duration::from_secs(35 + u64::from(settings.connect_timeout.max(10)));
         spawn_worker(async move {

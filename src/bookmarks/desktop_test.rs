@@ -4,6 +4,33 @@ use backup::Action;
 use gpui::{AnyWindowHandle, AsyncApp, EntityInputHandler, Keystroke, WindowHandle};
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
+pub(crate) fn check_uri_draft(
+    dialog: &Entity<BookmarkDialog>,
+    address: &str,
+    user: &str,
+    cx: &mut gpui::App,
+) {
+    dialog.update(cx, |dialog, cx| {
+        assert!(dialog.mode == Mode::Edit(None));
+        assert_eq!(dialog.draft.address, address);
+        assert_eq!(dialog.draft.username, user);
+        assert!(dialog.draft.key_path.is_none());
+        assert!(dialog.draft.terminal.is_empty());
+        dialog.parameters_open = true;
+        cx.notify();
+    });
+}
+
+pub(crate) fn check_saved_uri(
+    dialog: &Entity<BookmarkDialog>,
+    bookmark: &Bookmark,
+    cx: &gpui::App,
+) {
+    let dialog = dialog.read(cx);
+    assert!(dialog.mode == Mode::Edit(Some(0)));
+    assert_eq!(&dialog.draft, bookmark);
+}
+
 pub(crate) fn open_panel(
     tem: &mut Tem,
     root: &Path,

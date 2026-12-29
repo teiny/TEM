@@ -25,6 +25,7 @@ pub(crate) struct LoginTarget {
     pub bookmarked: bool,
     pub bookmark_name: String,
     pub bookmark_group: String,
+    pub terminal: TerminalOverrides,
     pub directory: String,
     pub address: String,
     pub username: String,
@@ -38,6 +39,7 @@ impl LoginTarget {
         self.bookmarked.then(|| crate::bookmarks::Bookmark {
             name: self.bookmark_name.clone(),
             group: self.bookmark_group.clone(),
+            terminal: self.terminal,
             username: self.username.clone(),
             address: self.address.clone(),
             key_path: self.key_path.clone(),
@@ -83,10 +85,14 @@ impl LoginForm {
 
     pub(super) fn prefilled(username: String, path: Option<PathBuf>) -> Self {
         Self {
+            active: if username.is_empty() {
+                Field::Username
+            } else {
+                Field::Secret
+            },
             username,
             use_key: path.is_some(),
             path,
-            active: Field::Secret,
             ..Default::default()
         }
     }
@@ -356,6 +362,7 @@ impl HostDialog {
             bookmarked: self.bookmarked,
             bookmark_name: self.bookmark_name.clone(),
             bookmark_group: self.bookmark_group.clone(),
+            terminal: self.terminal,
             directory: self.directory.clone(),
             address: endpoint.to_string(),
             username: login.username.clone(),
@@ -370,12 +377,13 @@ impl HostDialog {
             },
         };
         let save = self.pending_save(&login);
-        let attempt = match &self.route {
-            Route::Via { handle, .. } => {
-                LoginAttempt::via_jump(endpoint, store, login, handle.clone())
-            }
-            _ => LoginAttempt::with_store(endpoint, store, login),
-        };
+        let attempt = LoginAttempt::start(
+            endpoint,
+            store,
+            login,
+            self.jump_handle(),
+            self.terminal.network(),
+        );
         let attempt = match attempt {
             Ok(attempt) => attempt,
             Err(error) => {
@@ -683,6 +691,17 @@ mod tests {
         form.edit(None, "测试用户");
         form.focus(Field::Secret);
         form
+    }
+
+    #[test]
+    fn address_bar_focuses_first_missing_login_field() {
+        let mut bare = LoginForm::prefilled(String::new(), None);
+        bare.edit(None, "alice");
+        assert_eq!(bare.username, "alice");
+        assert!(bare.secret.is_empty());
+        let mut named = LoginForm::prefilled("alice".into(), None);
+        named.edit(None, "password");
+        assert_eq!(named.take_login().unwrap().username, "alice");
     }
 
     #[test]

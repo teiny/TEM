@@ -88,6 +88,13 @@ fn stale_or_invalid_edits_never_replace_the_file() {
             address: "host:0".into(),
             ..example()
         },
+        Bookmark {
+            terminal: TerminalOverrides {
+                keepalive: Some(301),
+                ..Default::default()
+            },
+            ..example()
+        },
     ] {
         assert!(book.save(Some(0), invalid).is_err());
     }
@@ -110,6 +117,7 @@ fn legacy_bookmarks_are_upgraded_only_on_the_first_successful_write() {
     assert!(book.items()[0].group.is_empty());
     assert!(book.items()[0].jump.is_none());
     assert!(book.items()[0].directory.is_empty());
+    assert!(book.items()[0].terminal.is_empty());
     assert!(book.add_group("bad//path").is_err());
     assert_eq!(fs::read(&file).unwrap(), old);
     book.add_group("Work/Empty").unwrap();
@@ -117,6 +125,23 @@ fn legacy_bookmarks_are_upgraded_only_on_the_first_successful_write() {
     let reopened = Book::open(file).unwrap();
     assert_eq!(reopened.items(), book.items());
     assert_eq!(reopened.groups(), ["Work", "Work/Empty"]);
+}
+
+#[test]
+fn invalid_bookmark_parameters_are_rejected_on_import() {
+    for invalid in [
+        serde_json::json!({"connect_timeout":0}),
+        serde_json::json!({"keepalive":301}),
+        serde_json::json!({"max_missed":31}),
+        serde_json::json!({"panel":"unknown"}),
+        serde_json::json!({"bell":"unknown"}),
+        serde_json::json!({"lock_minutes":0}),
+    ] {
+        let data = serde_json::json!({"version":1, "groups":[], "items":[{
+            "name":"test", "address":"host", "username":"alice", "terminal":invalid
+        }]});
+        assert!(Book::decode(&serde_json::to_vec(&data).unwrap()).is_err());
+    }
 }
 
 #[test]

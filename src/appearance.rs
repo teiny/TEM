@@ -207,6 +207,7 @@ pub(crate) struct Palette {
 impl Scheme {
     pub(crate) fn palette(self) -> Palette {
         match self {
+            Self::Auto => self.resolved(LIGHT.get()).palette(),
             Self::CodeDark => Palette {
                 bg: 0x1f1f1f,
                 fg: 0xd4d4d4,
@@ -259,4 +260,20 @@ impl Scheme {
             },
         }
     }
+}
+
+#[test]
+fn automatic_palette_tracks_all_terminal_colors_and_respects_fixed_schemes() {
+    let previous = LIGHT.replace(false);
+    let dark = Scheme::Auto.palette();
+    LIGHT.set(true);
+    let light = Scheme::Auto.palette();
+    let fixed = Scheme::CodeDark.palette();
+    LIGHT.set(previous);
+    assert_eq!(dark.bg, fixed.bg);
+    assert_eq!(light.bg, Scheme::GithubLight.palette().bg);
+    assert_ne!(dark.fg, light.fg);
+    assert_ne!(dark.cursor, light.cursor);
+    assert_ne!(dark.selection, light.selection);
+    assert_ne!(dark.ansi, light.ansi);
 }

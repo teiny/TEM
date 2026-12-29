@@ -11,7 +11,9 @@ use gpui::{
     WindowControlArea, WindowDecorations, WindowOptions, div, point, prelude::*,
 };
 
+mod address;
 mod resize;
+pub(crate) use address::AddressBar;
 
 pub(crate) const CHROME: u32 = 0x181818;
 pub(crate) const BORDER: u32 = 0x2b2b2b;
@@ -65,7 +67,7 @@ pub(crate) fn height(window: &Window) -> Pixels {
 }
 
 // Mark only blank regions as draggable. An enclosing Drag hitbox also matches
-// its children on Windows, swallowing clicks on the connection and layout buttons.
+// its children on Windows, swallowing clicks on the address bar.
 fn drag_region() -> Div {
     div()
         .h_full()
@@ -140,53 +142,7 @@ fn controls(
 }
 
 impl Tem {
-    fn connection_title(&self, width: Pixels, cx: &Context<Self>) -> impl IntoElement {
-        let can_connect = self.remote.as_ref().is_none_or(|r| r.ended());
-        let title = match &self.remote {
-            None => tr("连接到 SSH 主机", "Connect to SSH Host").to_owned(),
-            Some(remote) if remote.ended() => tr("重新连接 SSH", "Reconnect SSH").to_owned(),
-            Some(remote) => remote.title(),
-        };
-        let enabled = can_connect && !self.dialog_open();
-        let field = if enabled { div() } else { drag_region() };
-        field
-            .id("connection-title")
-            .w((width * 0.4).min(px(520.)))
-            .h(px(23.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px_2()
-            .gap_2()
-            .rounded(px(5.))
-            .bg(rgb(0x252525))
-            .border_1()
-            .border_color(rgb(0x414141))
-            .when(enabled, |d| {
-                d.cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x303030)).border_color(rgb(0x606060)))
-                    .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
-            })
-            .child(icon(Icon::Host, 16., FOREGROUND))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .child(title),
-            )
-            .when(can_connect && width >= px(760.), |d| {
-                d.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
-                        .child("Ctrl+Shift+H"),
-                )
-            })
-    }
-
-    fn titlebar(&self, window: &Window, cx: &Context<Self>) -> Div {
+    fn titlebar(&self, window: &Window) -> Div {
         let width = window.viewport_size().width;
         let mac = cfg!(target_os = "macos");
         div()
@@ -220,10 +176,15 @@ impl Tem {
                             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("TEM")),
                     ),
             )
-            .when(
-                width >= px(640.) && !matches!(self.page, Page::Settings(_)),
-                |d| d.child(self.connection_title(width, cx)),
-            )
+            .when(address::visible(window, self), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .h(px(25.))
+                        .w((width * 0.52).min(width - px(224.)).min(px(650.)))
+                        .child(self.address_bar.clone()),
+                )
+            })
             .child(
                 div()
                     .min_w(px(if mac { 0. } else { 138. }))
@@ -232,41 +193,18 @@ impl Tem {
                     .flex()
                     .items_center()
                     .child(drag_region().flex_1())
-                    .when(width >= px(460.), |d| {
-                        d.child(
-                            div()
-                                .id("toggle-sidebar")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(25.))
-                                .mr_2()
-                                .rounded_sm()
-                                .when(!self.dialog_open(), |d| {
-                                    let hint = if self.bookmarks.is_some() {
-                                        tr("收起书签  Ctrl+Shift+B", "Hide Bookmarks  Ctrl+Shift+B")
-                                    } else {
-                                        tr("切换侧栏  Ctrl+Shift+E", "Toggle Sidebar  Ctrl+Shift+E")
-                                    };
-                                    d.cursor_pointer()
-                                        .hover(|s| s.bg(rgb(0x353535)))
-                                        .tooltip(move |_, cx| cx.new(|_| Hint(hint.into())).into())
-                                        .on_click(
-                                            cx.listener(|tem, _, w, cx| tem.toggle_sidebar(w, cx)),
-                                        )
-                                })
-                                .child(icon(
-                                    Icon::Sidebar,
-                                    19.,
-                                    if self.sidebar_open() { 0xf0f0f0 } else { MUTED },
-                                )),
-                        )
-                    })
                     .when(!mac, |d| d.child(controls(window, self.workspace.clone()))),
             )
     }
 
-    pub(crate) fn frame(&self, body: Div, window: &Window, cx: &Context<Self>) -> Div {
+    pub(crate) fn frame(&self, body: Div, window: &Window, cx: &mut Context<Self>) -> Div {
+        if !address::visible(window, self) && self.address_bar.read(cx).focus.is_focused(window) {
+            // Resizing or entering fullscreen can unmount a focused editor.
+            let address = self.address_bar.clone();
+            window.defer(cx, move |w, cx| {
+                address.update(cx, |bar, cx| bar.dismiss(w, cx))
+            });
+        }
         let root = div()
             .opacity(crate::preferences::appearance().opacity as f32 / 100.)
             .relative()
@@ -274,9 +212,7 @@ impl Tem {
             .when(cfg!(windows), |d| d.font_family("Segoe UI"))
             .flex()
             .flex_col()
-            .when(height(window) > px(0.), |d| {
-                d.child(self.titlebar(window, cx))
-            })
+            .when(height(window) > px(0.), |d| d.child(self.titlebar(window)))
             .child(body);
         root.when(cfg!(target_os = "linux"), |d| resize::with_edges(d, window))
     }

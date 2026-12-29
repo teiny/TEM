@@ -136,7 +136,12 @@ pub(super) async fn exercise(cx: &mut AsyncApp) {
         .await
         .unwrap();
     let left = attach(handle, cx, 0).await;
-    press(handle, cx, "ctrl-shift-d").await;
+    // Split controls stay anchored to the right edge, independent of tab count.
+    let right = point(
+        px(960. - 45.),
+        px(frame::TITLE_HEIGHT + crate::explorer::TAB / 2.),
+    );
+    pointer(handle, cx, right, right);
     let top = attach(handle, cx, 1).await;
     let pair = layout(handle, cx, 2, |b| b[0].right() < b[1].left()).await;
     assert_eq!(pair[0].top(), pair[1].top());

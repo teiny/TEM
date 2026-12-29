@@ -1,4 +1,5 @@
 //! Tabs share window chrome, but each pane owns a complete terminal session.
+mod address;
 #[cfg(all(test, windows))]
 pub(crate) mod desktop_test;
 mod pages;
@@ -134,6 +135,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(tab) = self.new_ssh_tab(window, cx) {
+            tab.update(cx, |pane, cx| {
+                if Layout::can_dock(window.viewport_size().width) {
+                    pane.open_bookmarks(window, cx);
+                }
+                pane.connect_bookmark(bookmark, mode, window, cx);
+            });
+        }
+    }
+
+    fn new_ssh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Tem>> {
         #[cfg(all(test, windows))]
         let root = self.tabs[self.active]
             .current()
@@ -143,19 +155,10 @@ impl Workspace {
         let next = self.tabs.len();
         self.act(Action::New, window, cx);
         // A modal or IME composition may have prevented creating a tab.
-        let Some(tab) = self.tabs.get(next) else {
-            return;
-        };
-        tab.current().update(cx, |pane, cx| {
-            #[cfg(all(test, windows))]
-            {
-                pane.bookmark_test_root = root;
-            }
-            if Layout::can_dock(window.viewport_size().width) {
-                pane.open_bookmarks(window, cx);
-            }
-            pane.connect_bookmark(bookmark, mode, window, cx);
-        });
+        let pane = self.tabs.get(next)?.current().clone();
+        #[cfg(all(test, windows))]
+        pane.update(cx, |pane, _| pane.bookmark_test_root = root);
+        Some(pane)
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,6 +298,17 @@ impl Workspace {
         let key = &event.keystroke;
         let mods = key.modifiers;
         let tab = &self.tabs[self.active];
+        if key.key == "l"
+            && !mods.shift
+            && ((mods.control && mods.alt && !mods.platform)
+                || (cfg!(target_os = "macos") && mods.platform && !mods.control && !mods.alt))
+            && !matches!(tab.current().read(cx).page, Page::Settings(_))
+        {
+            let bar = tab.current().read(cx).address_bar.clone();
+            bar.update(cx, |bar, cx| bar.focus(window, cx));
+            cx.stop_propagation();
+            return;
+        }
         if key.key == "escape"
             && mods == Default::default()
             && let Page::Settings(page) = &tab.current().read(cx).page
@@ -480,6 +494,35 @@ impl Tem {
                     ),
             );
         }
+        strip = strip
+            .child(
+                div()
+                    .id("add-tab")
+                    .flex_none()
+                    .w(px(32.))
+                    .flex()
+                    .justify_center()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(px(19.))
+                    .text_color(rgb(FOREGROUND))
+                    .hover(|s| s.bg(rgb(0x383838)))
+                    .tooltip(|_, cx| {
+                        cx.new(|_| {
+                            Hint(
+                                crate::i18n::tr(
+                                    "新建终端  Ctrl+Shift+T",
+                                    "New Terminal  Ctrl+Shift+T",
+                                )
+                                .into(),
+                            )
+                        })
+                        .into()
+                    })
+                    .on_click(click(Action::New))
+                    .child("+"),
+            )
+            .child(div().flex_1().min_w_0());
         let enabled = ws.tabs[ws.active].panes.len() < MAX_PANES;
         for (axis, glyph, title) in [
             (
@@ -522,29 +565,6 @@ impl Tem {
                     )),
             );
         }
-        strip.child(
-            div()
-                .id("add-tab")
-                .flex_none()
-                .w(px(32.))
-                .flex()
-                .justify_center()
-                .items_center()
-                .cursor_pointer()
-                .text_size(px(19.))
-                .text_color(rgb(FOREGROUND))
-                .hover(|s| s.bg(rgb(0x383838)))
-                .tooltip(|_, cx| {
-                    cx.new(|_| {
-                        Hint(
-                            crate::i18n::tr("新建终端  Ctrl+Shift+T", "New Terminal  Ctrl+Shift+T")
-                                .into(),
-                        )
-                    })
-                    .into()
-                })
-                .on_click(click(Action::New))
-                .child("+"),
-        )
+        strip
     }
 }

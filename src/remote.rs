@@ -181,7 +181,7 @@ impl Tem {
                         let panel = if this.bookmark_modal {
                             Panel::Keep
                         } else {
-                            network::current().panel
+                            remote.target.terminal.network().panel
                         };
                         match panel {
                             Panel::Files if !this.files_open => this.set_files_open(true, cx),
@@ -217,9 +217,11 @@ impl Tem {
             .unwrap_or_default();
         transfers.stop();
         self.find = None;
+        let mut screen = Screen::new(grid);
+        screen.bell_override = target.terminal.bell;
         self.remote = Some(Remote {
             target,
-            screen: Screen::new(grid),
+            screen,
             shell,
             files: Default::default(),
             transfers,

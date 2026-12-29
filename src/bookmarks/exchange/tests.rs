@@ -139,6 +139,11 @@ fn native_backup_preserves_only_selected_paths_and_never_replaces_an_existing_fi
             username: "ops".into(),
             group: "A/B".into(),
             directory: "/srv".into(),
+            terminal: crate::bookmarks::terminal::TerminalOverrides {
+                connect_timeout: Some(60),
+                max_missed: Some(7),
+                ..Default::default()
+            },
             key_path: Some(key.clone()),
             jump: Some(JumpBookmark {
                 address: "relay.example:2200".into(),
@@ -159,6 +164,12 @@ fn native_backup_preserves_only_selected_paths_and_never_replaces_an_existing_fi
     assert_eq!(plan.groups, book.groups());
     other.append(plan.groups, plan.items).unwrap();
     assert_eq!(preview(&path, &other).unwrap().duplicates, 1);
+    let mut inherited = other.items()[0].clone();
+    inherited.terminal = Default::default();
+    other.save(Some(0), inherited).unwrap();
+    let distinct = preview(&path, &other).unwrap();
+    assert_eq!(distinct.duplicates, 0);
+    assert_eq!(distinct.items[0].terminal, book.items()[0].terminal);
 
     fs::write(&path, "existing user file").unwrap();
     assert!(export(&path, &book).is_err());

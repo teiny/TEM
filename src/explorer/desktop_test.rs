@@ -133,8 +133,8 @@ pub(crate) async fn exercise(
 
     let title = crate::frame::TITLE_HEIGHT;
     let bottom = 600. - crate::frame::STATUS_HEIGHT;
-    // Open using the custom title bar. Keyboard toggling is exercised below.
-    click(cx, 800., title / 2., Modifiers::none());
+    // Open from the activity bar. Keyboard toggling is exercised below.
+    click(cx, 24., title + 24., Modifiers::none());
     wait(cx, "").await;
     handle
         .update(cx, |tem, _, cx| {

@@ -53,8 +53,10 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         assert!(dialog.invalid);
         assert_eq!(dialog.address, "example.test");
         let end = dialog.address.len();
+        dialog.terminal.keepalive = Some(0);
         dialog.edit(end..end, ":2222", cx);
         assert!(!dialog.invalid);
+        assert!(dialog.terminal.is_empty());
     });
     press(cx, "escape");
     frame().await;
@@ -292,11 +294,12 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     println!("SSH dialog input, explicit consent and focus restoration OK");
     jump_login(handle, cx, false).await;
     jump_login(handle, cx, true).await;
-    rejected_bookmark(handle, cx, LoginMode::Automatic).await;
-    rejected_bookmark(handle, cx, LoginMode::Manual).await;
+    rejected_login(handle, cx, Some(LoginMode::Automatic)).await;
+    rejected_login(handle, cx, Some(LoginMode::Manual)).await;
+    rejected_login(handle, cx, None).await;
 }
 
-async fn rejected_bookmark(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: LoginMode) {
+async fn rejected_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: Option<LoginMode>) {
     use crate::bookmarks::vault::Scope;
     use crate::ssh::auth_tests::tabs;
     let host = tabs::saved_host(false).await;
@@ -309,11 +312,16 @@ async fn rejected_bookmark(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: L
         .update(cx, |tem, w, cx| {
             tem.bookmark_test_root = Some(host.dir.path().to_owned());
             vault::activate(Some(vault), cx);
-            tem.connect_bookmark(b, mode, w, cx);
+            if let Some(mode) = mode {
+                tem.connect_bookmark(b, mode, w, cx);
+            } else {
+                // Even an unlocked vault and matching username must not trigger URI autologin.
+                tem.connect_uri(b, w, cx);
+            }
             tem.host_dialog.clone().unwrap()
         })
         .unwrap();
-    if mode == LoginMode::Manual {
+    if mode != Some(LoginMode::Automatic) {
         for _ in 0..80 {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
@@ -324,6 +332,7 @@ async fn rejected_bookmark(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: L
         }
         dialog.update(cx, |d, cx| {
             assert!(d.credential_ready(""));
+            assert_eq!(d.bookmarked, mode.is_some());
             d.login.edit(None, expired);
             d.submit_login(cx);
         });
@@ -365,6 +374,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
     use crate::bookmarks::{Bookmark, JumpBookmark, LoginMode, vault::Scope};
     use crate::preferences::{
         self,
+        interaction::Bell,
         network::{Panel, Title},
     };
     use crate::ssh::auth_tests::routing::{TARGET, desktop_jump};
@@ -384,11 +394,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
     settings.network.hide_address = true;
     settings.network.title = Title::Bookmark;
     settings.network.lock_minutes = 5;
-    settings.network.panel = if bookmarked {
-        Panel::Files
-    } else {
-        Panel::Collapse
-    };
+    settings.network.panel = Panel::Collapse;
     preferences::set_for_test(settings);
     if bookmarked {
         let path = dir.path().join("credentials.temvault");
@@ -421,6 +427,12 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
                     address: TARGET.into(),
                     username: user.into(),
                     directory: "/srv".into(),
+                    terminal: TerminalOverrides {
+                        bell: Some(Bell::Visual),
+                        panel: Some(Panel::Files),
+                        keepalive: Some(0),
+                        ..Default::default()
+                    },
                     jump: Some(JumpBookmark {
                         address: server.address.clone(),
                         username: user.into(),
@@ -523,10 +535,16 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
             assert!(!remote.status().contains(TARGET));
             assert!(!remote.status().contains(&server.address));
             assert_eq!(tem.files_open, bookmarked);
+            assert_eq!(
+                remote.screen.bell_override,
+                bookmarked.then_some(Bell::Visual)
+            );
             if bookmarked {
                 assert_eq!(remote.title(), "jump");
                 let saved = remote.target.bookmark().unwrap();
                 assert_eq!(saved.group, "build");
+                assert_eq!(saved.terminal.panel, Some(Panel::Files));
+                assert_eq!(saved.terminal.keepalive, Some(0));
                 assert_eq!(saved.jump.unwrap().address, server.address);
                 vault::activity_after_idle_for_test(Duration::from_secs(301), cx);
                 assert!(vault::active(cx).is_none());
@@ -567,6 +585,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
         .update(cx, |tem, _, cx| {
             let view = tem.host_dialog.as_ref().unwrap().read(cx);
             assert!(view.reconnect && matches!(view.state, State::Login));
+            assert_eq!(view.terminal.panel, bookmarked.then_some(Panel::Files));
             assert!(matches!(&view.route,Route::Jump{destination,..} if destination==TARGET));
             assert_eq!(view.address, server.address);
             assert!(view.login.text_for_range(0..1).is_none());

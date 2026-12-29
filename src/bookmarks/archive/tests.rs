@@ -20,6 +20,11 @@ fn add_bookmark(root: &Path, host_key: &Path, jump_key: &Path) -> Book {
             key_path: Some(host_key.to_owned()),
             group: "team/test".into(),
             directory: "/srv/app".into(),
+            terminal: crate::bookmarks::terminal::TerminalOverrides {
+                keepalive: Some(0),
+                bell: Some(crate::preferences::interaction::Bell::Visual),
+                ..Default::default()
+            },
             jump: Some(JumpBookmark {
                 address: "gateway.test".into(),
                 username: "jump".into(),
@@ -118,7 +123,10 @@ fn empty_profile_has_defaults_and_no_credentials_or_external_files() {
     export(dir.path(), &output, "test", &[], None).unwrap();
     let (_, bytes) = VaultFile::open(output, "test").unwrap();
     let data: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(data["settings"]["language"], "zh-CN");
+    assert_eq!(data["settings"]["language"], "system");
+    assert_eq!(data["settings"]["startup"], "welcome");
+    assert_eq!(data["settings"]["appearance"]["scheme"], "auto");
+    assert_eq!(data["settings"]["appearance"]["blink"], true);
     assert!(data["bookmarks"]["items"].as_array().unwrap().is_empty());
     assert!(data["host_keys"].as_object().unwrap().is_empty());
     assert!(data["credentials"].is_null());

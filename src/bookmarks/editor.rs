@@ -1,4 +1,5 @@
 use super::*;
+mod parameters;
 
 impl BookmarkDialog {
     fn choose_key(&mut self, jump: bool, cx: &mut Context<Self>) {
@@ -207,6 +208,7 @@ impl BookmarkDialog {
                     .child(self.line(Field::JumpUser, tr("跳板用户", "Jump user"), tr("跳板机用户名", "Jump username"), cx))
                     .child(self.auth(true, cx))
             })
+            .child(self.terminal_parameters(cx))
             .child(div().text_color(rgb(MUTED)).text_size(px(12.)).child(tr(
                 "仅保存配置和私钥路径。如需记住密码或口令，请先从书签侧栏解锁凭据库。",
                 "Bookmarks store settings and key paths. Unlock the vault in Bookmarks to save credentials.",

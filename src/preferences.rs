@@ -18,11 +18,11 @@ pub(crate) const FILE: &str = "settings.json";
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Language {
-    #[default]
     #[serde(rename = "zh-CN")]
     Chinese,
     #[serde(rename = "en")]
     English,
+    #[default]
     #[serde(rename = "system")]
     System,
 }
@@ -45,9 +45,9 @@ impl Language {
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Startup {
-    #[default]
     Terminal,
     Bookmarks,
+    #[default]
     Welcome,
 }
 
@@ -237,7 +237,8 @@ pub(crate) fn read(dir: &Path) -> Result<Settings> {
         return Ok(settings);
     }
     let language = match load("language", 32)?.as_deref().map(str::trim) {
-        None | Some("zh-CN") => Language::Chinese,
+        None => Language::default(),
+        Some("zh-CN") => Language::Chinese,
         Some("en") => Language::English,
         _ => anyhow::bail!("Invalid language setting"),
     };
@@ -281,6 +282,8 @@ mod tests {
         let dir = temp.path();
         fs::write(dir.join("bookmarks.json"), "[]")?;
         assert_eq!(read(dir)?, Settings::default());
+        fs::write(dir.join("language"), "zh-CN")?;
+        assert_eq!(read(dir)?.language, Language::Chinese);
         fs::write(dir.join("language"), "en\n")?;
         assert_eq!(read(dir)?.language, Language::English);
         let configured = Settings {
@@ -302,6 +305,21 @@ mod tests {
         save(dir, &Settings::default())?;
         assert_eq!(read(dir)?, Settings::default());
         assert_eq!(fs::read_to_string(dir.join("bookmarks.json"))?, "[]");
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_profile_follows_system_and_starts_on_welcome() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let defaults = read(dir.path())?;
+        assert_eq!(defaults.language, Language::System);
+        assert_eq!(defaults.startup, Startup::Welcome);
+        assert!(defaults.appearance.blink);
+        assert_eq!(defaults.appearance.scheme, appearance::Scheme::Auto);
+        fs::write(dir.path().join(FILE), "{}")?;
+        assert_eq!(read(dir.path())?, defaults);
+        save(dir.path(), &defaults)?;
+        assert_eq!(read(dir.path())?, defaults);
         Ok(())
     }
 
@@ -351,7 +369,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         test_root(Some(dir.path().to_owned()));
         let mut settings = Settings {
-            startup: Startup::Welcome,
+            language: Language::Chinese,
+            startup: Startup::Terminal,
             ..Settings::default()
         };
         set(settings.clone())?;

@@ -13,12 +13,27 @@ pub(crate) enum Theme {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Scheme {
+    // Older builds persisted "code-dark" even when no palette was selected.
+    // Keep a distinct value for an explicit VS Code Dark choice from now on.
     #[default]
+    #[serde(alias = "code-dark")]
+    Auto,
+    #[serde(rename = "vs-code-dark")]
     CodeDark,
     OneDark,
     Dracula,
     Solarized,
     GithubLight,
+}
+
+impl Scheme {
+    pub(crate) fn resolved(self, light: bool) -> Self {
+        match self {
+            Self::Auto if light => Self::GithubLight,
+            Self::Auto => Self::CodeDark,
+            explicit => explicit,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,12 +63,12 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             theme: Theme::Dark,
-            scheme: Scheme::CodeDark,
+            scheme: Scheme::Auto,
             font: String::new(),
             size: 16,
             line_height: 130,
             cursor: Cursor::Bar,
-            blink: false,
+            blink: true,
             zoom: 100,
             opacity: 100,
         }
@@ -78,6 +93,25 @@ impl Appearance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_auto_switches_palettes_with_the_workspace() {
+        assert_eq!(Scheme::Auto.resolved(false), Scheme::CodeDark);
+        assert_eq!(Scheme::Auto.resolved(true), Scheme::GithubLight);
+        for scheme in [
+            Scheme::CodeDark,
+            Scheme::GithubLight,
+            Scheme::Dracula,
+            Scheme::OneDark,
+            Scheme::Solarized,
+        ] {
+            assert_eq!(scheme.resolved(false), scheme);
+            assert_eq!(scheme.resolved(true), scheme);
+            let json = serde_json::to_string(&scheme).unwrap();
+            assert_eq!(serde_json::from_str::<Scheme>(&json).unwrap(), scheme);
+        }
+    }
+
     #[test]
     fn legacy_profiles_use_defaults_and_invalid_metrics_are_rejected() {
         assert_eq!(

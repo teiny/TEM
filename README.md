@@ -19,17 +19,17 @@ same window. You can keep typing in the shell while files transfer.
 
 | Feature | What you can do in the current preview |
 | --- | --- |
-| Local terminal | Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
-| SSH login | Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
+| Local terminal | Open a terminal from Welcome. Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
+| SSH login | Enter `ssh://user@host:port` in the address bar to connect or create a bookmark. Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
-| Host bookmarks | Organize hosts in nested groups and connect with a single or double click. Automatically log in to a jump host and destination and open a specific SFTP folder. |
+| Host bookmarks | Organize hosts in nested groups and connect with a single or double click. Automatically log in to a jump host and destination. Set the bell, timeout, keepalives, panel after login and SFTP starting folder per bookmark. |
 | Credentials and migration | Import Electerm hosts and groups, remember logins in an optional vault, merge bookmark JSON or move your full profile between devices using an encrypted `.tem` backup. Logs stay on the original device. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run local shells or SSH sessions with separate search results and transfer queues. Optionally restore your layout at startup. |
 | File explorer | Browse local and remote folders in one sidebar, customize columns and sorting, and double-click remote files to download, preview or edit them. |
 | SFTP transfers | Drag and drop to upload, or transfer files and folders in batches, including nested and empty folders. Track progress by relative path, resolve conflicts, verify results and retry individual files. |
-| Settings | Search 42 settings in English or Chinese. Choose independent interface and terminal colors, adjust fonts and paste protection, and configure SSH keepalives and vault locking. |
+| Settings | Search 42 settings in English or Chinese. Terminal colors follow the interface theme by default, or you can choose a fixed scheme. Adjust fonts, paste protection, SSH keepalives and vault locking. |
 
 Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
 
@@ -73,6 +73,8 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 From the repository root, run `cargo run --locked`. Close the window to exit.
 To compile without launching the application, run `cargo build --locked`.
 
+TEM opens the Welcome page on first launch. Press `Ctrl+Shift+T` to open a local
+terminal or enter an SSH address in the address bar at the top.
 Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
 local shell exits, the last screen stays visible until you close its pane.
@@ -85,8 +87,8 @@ or Chinese, filter by category, or choose **Modified** to review changes. A blue
 line marks each modified setting. Changes save automatically to `settings.json`.
 Reset one setting, a category or all settings. Press `Esc` to close the Settings tab.
 
-- **Display Language** — Choose Simplified Chinese (default), English or System. System uses Simplified Chinese for Chinese locales and English otherwise. The status bar still switches languages directly.
-- **On Startup** — Start with a local terminal (default), the bookmarks panel beside a terminal, or the Welcome page. Welcome opens without starting a shell.
+- **Display Language** — System is the default. TEM uses Simplified Chinese for Chinese locales and English otherwise. Switch languages manually in Settings or the status bar.
+- **On Startup** — By default, TEM opens the Welcome page without starting a shell. You can start with a local terminal alone or with the bookmarks panel beside it.
 - **Restore Previous Session** — Off by default. Enable this to save the layout of up to 32 terminal tabs and 64 panes in total on normal exit. The saved layout takes precedence at startup. When a pane gains focus, TEM tries to reconnect only if its bookmark is unchanged. Host verification and authentication still apply. TEM leaves out one-off SSH connections, commands, output and transfers.
 - **Default Local Shell** — Windows offers Windows PowerShell (default), PowerShell 7 if installed, and CMD. macOS and Linux use the system shell by default. On any platform, choose a custom executable without arguments.
 - **Starting Directory** — Use your home folder (default) or select a folder. The shell and directory apply to new local terminals and split panes. Existing sessions keep running.
@@ -95,14 +97,17 @@ Reset one setting, a category or all settings. Press `Esc` to close the Settings
 
 ### Appearance
 
-In **Settings → Appearance**, choose Dark (default), Light or System for menus, sidebars and tabs.
-The terminal uses **VS Code Dark** by default. Click a swatch to switch to **One Dark**,
-**Dracula**, **Solarized Dark** or **GitHub Light** independently of the interface.
+In **Settings → Appearance**, choose Dark (default), Light or System. Terminal colors
+default to **Follow Theme**, which uses **VS Code Dark** with a dark interface and
+**GitHub Light** with a light interface. To keep a fixed scheme, select either
+one directly or choose **One Dark**, **Dracula** or **Solarized Dark**.
+TEM maps **VS Code Dark** saved by older versions to **Follow Theme**. To keep
+the dark terminal with a light interface, select **VS Code Dark** again.
 
 - **Terminal font** — Open **Choose Font…** to search all installed families. Windows also matches localized names, such as `Sarasa Mono SC` and `等距更纱黑体 SC`. **Monospace only** is an optional width check. Turn it off if your font is missing. If there are no matches, enter the full family name and press Enter to try loading it.
 - **Preview and apply** — Click a row or use ↑ and ↓ to preview. Double-click, press Enter, or click **Apply** to save. Esc returns to your previous settings search without saving. TEM places variable-width characters on a fixed grid and falls back to the platform default if a saved font is unavailable.
 - **Size and line height** — Choose a size of 10–36 logical pixels and a line height of 100–200% of that size. The defaults are 16 and 130%.
-- **Cursor** — Choose a bar (default), block or underline. Blinking is off by default and applies only to the focused terminal.
+- **Cursor** — The default cursor is a bar that blinks only in the focused terminal. You can disable blinking or choose a block or underline.
 - **Zoom and opacity** — Interface zoom scales both the workspace and terminal from 80% to 200%. Window opacity ranges from 50% to 100% (fully opaque) and depends on system compositor support.
 
 ### Input & Scrolling
@@ -118,7 +123,17 @@ The terminal uses **VS Code Dark** by default. Click a swatch to switch to **One
 
 - **Connection and keepalives** — New TCP connections and jump channels time out after 10 seconds by default (range 1–120). New idle sessions send keepalives every 10 seconds and allow 3 consecutive missed replies. Choose an interval of 1–300 seconds or set it to 0 to disable keepalives. The missed reply limit ranges from 1 to 30.
 - **Titles and sidebar** — SSH tabs show the bookmark name by default. You can choose the host, `user@host` or a combined title instead. Bookmark and combined titles fall back to `user@host` without a bookmark name. Login keeps the sidebar layout by default. Choose to open SFTP or collapse the sidebar automatically.
-- **Hide host addresses** — Mask addresses in the bookmark list, tabs and status bar. Bookmark editors and host key checks still show addresses. Terminal output and exported files may also contain them. Check before sharing.
+- **Hide host addresses** — Mask hosts in the address bar, bookmark list, tabs and status bar. When you click the address bar, TEM leaves hidden addresses out of the input field. Addresses remain visible as you type, edit bookmarks or verify host keys. Terminal output and exported files may also contain them. Check before sharing.
+
+## Connect using the SSH address bar
+
+From Welcome or a terminal, click the address bar at the top or press `Ctrl+Alt+L` (also `⌘L` on macOS).
+Once connected, the bar shows the active pane's SSH address, such as `ssh://alice@example.org:2222`.
+If the address bar is hidden, press `Ctrl+Shift+H` to connect manually.
+
+- **Enter an address** — You can omit `ssh://`, the username or the port. Examples include `alice@example.org`, `example.org:2222` and `ssh://alice@[2001:db8::1]:22`. The default port is 22. TEM rejects passwords, paths, query strings and protocols other than SSH.
+- **Connect** — Press Enter to connect in a new tab. If exactly one bookmark matches the host, port and username, TEM connects using that bookmark. Otherwise, sign in manually. Verify the fingerprint on first use. Press Esc to cancel editing.
+- **Create a bookmark** — After entering an address or while connected to SSH, click the bookmark icon at the right of the address bar. While editing, you can also press `Tab` to select the bookmark button, then `Enter`. Review the prefilled connection details, fill in any missing fields and choose **Save**. If the full configuration matches an existing bookmark, TEM opens it for editing.
 
 ## First connection and transfer
 
@@ -129,9 +144,10 @@ The terminal uses **VS Code Dark** by default. Click a swatch to switch to **One
 
 ## Manage host bookmarks
 
-In a local terminal or SSH session, press `Ctrl+Shift+B` or click the bookmark
-icon to open the host tree. In a wide window, keep the sidebar open as you work
-in the terminal. Use the files and bookmark icons to switch panels.
+From Welcome or a terminal, press `Ctrl+Shift+B` or click the bookmark icon in
+the activity bar to open the host tree. In a wide window, keep the sidebar open
+as you work in the terminal. Use the files and bookmark icons in the activity
+bar to switch panels or collapse the sidebar.
 
 - **Create** — Click **+** to add a bookmark. Enter a name, host and username, choose password or private key login and click **Save**. Use the folder icon with a **+** to create a group. Enter `Beijing/Production` to create two levels at once.
 - **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. A single click connects in a new tab by default. Set **Settings → SSH & Bookmarks → Open bookmarks** to **Double click** to select with one click. In either mode, use ↑ and ↓ and press Enter to connect. Existing sessions and transfers keep running.
@@ -140,6 +156,13 @@ in the terminal. Use the files and bookmark icons to switch panels.
 Choose **Via Jump Host** in a bookmark to specify the address, username and login
 method for one SSH jump host. Set **SFTP folder** to an absolute remote path
 such as `/srv/app` to start there in the Explorer without running shell commands.
+
+Expand the terminal parameters in the bookmark editor to set the bell, connection
+timeout, keepalive interval, number of consecutive missed replies allowed and
+panel after login. Each option inherits the global setting by default. For example,
+you can extend the timeout for one host and let the remaining options follow
+future changes to global settings. Saved changes apply to new connections.
+Existing sessions keep their current settings.
 
 Opening a bookmark starts verification immediately. For trusted hosts, TEM
 logs in with a matching credential from the unlocked vault or an unencrypted
@@ -219,8 +242,8 @@ local logs, terminal output, transfer records, caches and temporary files alone.
 
 ## Verify an SSH host
 
-Choose **Connect to SSH Host** in the title bar or **SSH**
-in the status bar. You can also press `Ctrl+Shift+H`. Enter a hostname or
+To connect manually, press `Ctrl+Shift+H`, choose **Connect to SSH Host** on
+the Welcome page or click **SSH** in the status bar. Enter a hostname or
 IP address, optionally followed by a port, for example `example.org:2222` or
 `[::1]:2222`. The default port is 22. Press Enter to start the handshake.
 
@@ -251,7 +274,7 @@ or passphrase and try again.
 
 ## Connect through a jump host
 
-1. In a local terminal, press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the initial address field, `Ctrl+J` switches between this mode and **Direct**.
+1. In a local terminal, press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the first address field of the manual connection dialog, `Ctrl+J` switches between this mode and **Direct**.
 2. Enter the jump host, for example `gateway.example.org:22`. Verify its fingerprint and log in. TEM does not request a shell on this host.
 3. Enter the destination, for example `app.internal:2222`. Check the destination's own fingerprint and log in with its credentials.
 
@@ -292,8 +315,8 @@ session.
 Choose **+** in the tab bar or press `Ctrl+Shift+T` to open a new tab. Click a tab
 or use `Ctrl+Tab` and `Ctrl+Shift+Tab` to cycle forward and backward.
 
-To see two terminals at once, choose **Split Right** (`Ctrl+Shift+D`) or
-**Split Down** (`Ctrl+Shift+S`) in the tab bar. TEM opens and focuses a new local
+To see two terminals at once, use **Split Right** (`Ctrl+Shift+D`) or
+**Split Down** (`Ctrl+Shift+S`) at the far right of the tab bar. TEM opens and focuses a new local
 terminal to the right of or below the active pane. Press `Ctrl+Shift+H` there to
 start a separate SSH connection. You can split any pane again, up to eight panes
 per tab. Drag a divider to resize the panes.

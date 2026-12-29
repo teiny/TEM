@@ -14,7 +14,7 @@ use gpui::{
 
 use crate::{
     Tem,
-    bookmarks::LoginMode,
+    bookmarks::{Bookmark, LoginMode, terminal::TerminalOverrides},
     frame::{ACCENT, BORDER, CHROME},
     i18n::tr,
     ssh::{Endpoint, Failure, HostStore, Jump, Probe, Prompt, Verified},
@@ -58,6 +58,7 @@ pub(crate) struct HostDialog {
     bookmarked: bool,
     bookmark_name: String,
     bookmark_group: String,
+    terminal: TerminalOverrides,
     automatic: bool,
     directory: String,
     reconnect: bool,
@@ -65,10 +66,29 @@ pub(crate) struct HostDialog {
 }
 
 impl Tem {
+    pub(crate) fn connect_uri(
+        &mut self,
+        bookmark: Bookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_preset(bookmark, None, window, cx);
+    }
+
     pub(crate) fn connect_bookmark(
         &mut self,
-        bookmark: crate::bookmarks::Bookmark,
+        bookmark: Bookmark,
         mode: LoginMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.connect_preset(bookmark, Some(mode), window, cx);
+    }
+
+    fn connect_preset(
+        &mut self,
+        bookmark: Bookmark,
+        mode: Option<LoginMode>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -85,9 +105,17 @@ impl Tem {
                         .as_ref()
                         .map(|root| HostStore::new(root.join("host-keys")));
                 }
+                let Some(mode) = mode else {
+                    // An unsaved URI carries only the address and optional username.
+                    dialog.address = bookmark.address;
+                    dialog.login = LoginForm::prefilled(bookmark.username, None);
+                    dialog.probe(true, cx);
+                    return;
+                };
                 dialog.bookmarked = true;
                 dialog.bookmark_name = bookmark.name;
                 dialog.bookmark_group = bookmark.group;
+                dialog.terminal = bookmark.terminal;
                 dialog.automatic = mode == LoginMode::Automatic;
                 dialog.directory = bookmark.directory;
                 let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
@@ -152,6 +180,7 @@ impl Tem {
                 bookmarked: target.is_some_and(|t| t.bookmarked),
                 bookmark_name: target.map(|t| t.bookmark_name.clone()).unwrap_or_default(),
                 bookmark_group: target.map(|t| t.bookmark_group.clone()).unwrap_or_default(),
+                terminal: target.map(|t| t.terminal).unwrap_or_default(),
                 automatic: false,
                 directory: target.map(|t| t.directory.clone()).unwrap_or_default(),
                 reconnect: target.is_some(),
@@ -207,6 +236,17 @@ impl HostDialog {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.probe(false, cx);
+    }
+
+    fn jump_handle(&self) -> Option<Jump> {
+        match &self.route {
+            Route::Via { handle, .. } => Some(handle.clone()),
+            _ => None,
+        }
+    }
+
+    fn probe(&mut self, quick_login: bool, cx: &mut Context<Self>) {
         if !matches!(self.state, State::Input) || self.invalid {
             return;
         }
@@ -221,9 +261,8 @@ impl HostDialog {
             .store
             .clone()
             .ok_or(Failure::Storage)
-            .and_then(|store| match &self.route {
-                Route::Via { handle, .. } => Probe::via_jump(endpoint, store, handle.clone()),
-                _ => Probe::with_store(endpoint, store),
+            .and_then(|store| {
+                Probe::start(endpoint, store, self.jump_handle(), self.terminal.network())
             }) {
             Ok(probe) => {
                 self.state = State::Checking;
@@ -244,8 +283,12 @@ impl HostDialog {
                         .await
                         .unwrap_or(Err(Failure::Connection));
                     let _ = view.update_in(cx, |this, window, cx| {
-                        if status.is_ok() && this.bookmarked && !this.reconnect {
-                            this.bookmark_login(cx);
+                        if status.is_ok() && (quick_login || (this.bookmarked && !this.reconnect)) {
+                            if quick_login {
+                                this.state = State::Login;
+                            } else {
+                                this.bookmark_login(cx);
+                            }
                             window.notify_text_input_changed(&this.focus);
                         } else {
                             this.state = State::Done(status);
@@ -290,6 +333,7 @@ impl HostDialog {
             self.bookmarked = false;
             self.bookmark_name.clear();
             self.bookmark_group.clear();
+            self.terminal = TerminalOverrides::default();
             self.directory.clear();
             self.address.replace_range(range, text);
             self.selection = caret..caret;

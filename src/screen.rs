@@ -74,6 +74,7 @@ pub(crate) struct Screen {
     pub term: Term<Replies>,
     parser: Processor,
     history: usize,
+    pub(crate) bell_override: Option<Bell>,
     flash: Cell<Option<Instant>>,
     blinking: Rc<Cell<bool>>,
     cursor_hidden: Rc<Cell<bool>>,
@@ -87,6 +88,7 @@ impl Screen {
         let history = preferences::interaction().history;
         Self {
             history,
+            bell_override: None,
             flash: Cell::default(),
             blinking: Rc::default(),
             cursor_hidden: Rc::default(),
@@ -247,7 +249,10 @@ impl Screen {
 
     fn bell(&self, bounds: Bounds<Pixels>, palette: &Palette, window: &mut Window) {
         if self.replies.1.replace(false) {
-            match preferences::interaction().bell {
+            match self
+                .bell_override
+                .unwrap_or_else(|| preferences::interaction().bell)
+            {
                 Bell::Sound => window.play_system_bell(),
                 Bell::Visual => self.flash.set(Some(Instant::now())),
                 Bell::Off => {}

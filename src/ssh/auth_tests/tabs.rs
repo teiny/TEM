@@ -106,6 +106,7 @@ pub(crate) async fn connect(number: u8, pause: Option<sftp::Pause>) -> Host {
                 bookmarked: false,
                 bookmark_name: String::new(),
                 bookmark_group: String::new(),
+                terminal: Default::default(),
                 directory: String::new(),
                 address: server.endpoint.to_string(),
                 username: USER.into(),

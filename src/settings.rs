@@ -397,6 +397,28 @@ fn number(
     change: fn(&mut Settings, u32),
     cx: &Context<SettingsPage>,
 ) -> Div {
+    numeric_control(
+        value,
+        min,
+        max,
+        step,
+        move |page, value, cx| {
+            let mut s = preferences::current();
+            change(&mut s, value);
+            page.save(s, cx);
+        },
+        cx,
+    )
+}
+
+pub(crate) fn numeric_control<V: 'static>(
+    value: u32,
+    min: u32,
+    max: u32,
+    step: u32,
+    change: impl Fn(&mut V, u32, &mut Context<V>) + Copy + 'static,
+    cx: &Context<V>,
+) -> Div {
     // A track lets users cross large ranges in one click. The buttons
     // still offer a precise step at either side of the displayed value.
     let hit = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
@@ -424,9 +446,7 @@ fn number(
             .when(target == value, |d| d.opacity(0.4))
             .when(target != value, |d| {
                 d.on_click(cx.listener(move |page, _, _, cx| {
-                    let mut s = preferences::current();
-                    change(&mut s, target);
-                    page.save(s, cx);
+                    change(page, target, cx);
                 }))
             })
     };
@@ -451,9 +471,7 @@ fn number(
                     let ratio =
                         ((click.position().x - bounds.left()) / bounds.size.width).clamp(0., 1.);
                     let value = min + (ratio * ((max - min) / step) as f32).round() as u32 * step;
-                    let mut s = preferences::current();
-                    change(&mut s, value);
-                    page.save(s, cx);
+                    change(page, value, cx);
                 })),
         )
         .child(adjust("−", value.saturating_sub(step).max(min)))
@@ -900,7 +918,7 @@ mod tests {
         let mut settings = Settings {
             custom_shell: "imported".into(),
             directory: "old home".into(),
-            language: Language::System,
+            language: Language::English,
             ..Default::default()
         };
         assert!(Item::Shell.modified(&settings));

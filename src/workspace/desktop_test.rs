@@ -1,4 +1,5 @@
 //! Exercise production shortcuts and input routing with two independent SSH peers.
+mod address;
 mod settings;
 mod splits;
 
@@ -140,6 +141,11 @@ async fn bookmark_tab(handle: Handle, cx: &mut AsyncApp, use_key: bool) {
 pub(crate) async fn exercise(cx: &mut AsyncApp) {
     let bounds = cx.update(|cx| Bounds::centered(None, size(px(960.), px(600.)), cx));
     settings::exercise(bounds, cx).await;
+    address::exercise(bounds, cx).await;
+    crate::preferences::set_for_test(crate::preferences::Settings {
+        startup: crate::preferences::Startup::Terminal,
+        ..Default::default()
+    });
     let handle = cx
         .open_window(frame::options("TEM · tabs", bounds), |w, cx| {
             cx.new(|cx| Workspace::new(w, cx))
