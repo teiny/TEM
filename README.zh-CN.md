@@ -16,9 +16,9 @@ TEM 是一个用 Rust 和 [GPUI](https://gpui.rs/) 开发的开源桌面终端�
 
 ## 功能概览
 
-| 功能 | 当前预览版支持的操作 |
+| 功能 | TEM 1.0 支持的操作 |
 | --- | --- |
-| 本地终端 | 从欢迎页打开本地终端。Windows 默认使用 Windows PowerShell，macOS 和 Linux 使用系统默认的 Shell。支持中文输入、鼠标选取文本和复制粘贴。 |
+| 本地终端 | 从欢迎页打开 Windows PowerShell。支持中文输入、鼠标选取文本和复制粘贴。 |
 | SSH 登录 | 在顶部地址栏输入 `ssh://用户@主机:端口` 即可连接或创建书签。核验主机指纹后使用密码或私钥登录。主机密钥与记录不符时，TEM 会阻止连接。 |
 | SSH 跳板机 | 通过一台跳板机连接目标主机。分别核验两台主机并登录后，即可使用终端和 SFTP。 |
 | 本地端口转发 | 通过当前 SSH 会话转发本地 TCP 端口。从状态栏查看监听端口，逐条停止转发。 |
@@ -30,23 +30,33 @@ TEM 是一个用 Rust 和 [GPUI](https://gpui.rs/) 开发的开源桌面终端�
 | SFTP 传输 | 拖放上传，批量传输文件和文件夹，保留嵌套结构与空目录。按相对路径查看进度、处理同名文件、核实结果或重试单个文件。 |
 | 设置中心 | 用中文或英文搜索 42 项设置。终端配色默认跟随界面主题，也可固定配色。还可调整字体、粘贴保护、SSH 心跳和凭据库自动锁定。 |
 
-首版优先提供 Windows 安装包。持续集成（CI）会在 Windows、macOS 和 Linux 上构建预览版。
+## Windows 下载
 
-## Windows 安装包
+TEM 1.0.0 支持 Windows 11 x64，需要 Windows PowerShell 5.1 和 Direct3D 11。安装版和便携版运行时均无需 Rust。
 
-预览版的最低支持环境为 Windows 11 x64、Windows PowerShell 5.1 和 Direct3D 11。
-运行 `TEM-0.1.0-x64.msi` 为当前用户安装，然后从开始菜单打开 **TEM**。
-安装包尚未签名，运行前请核对来源和 SHA-256。运行 TEM 无需安装 Rust。
-如需卸载，打开 **设置 → 应用 → 已安装的应用**。卸载后，书签、凭据库、信任的主机公钥和应用设置仍保留在 `%LOCALAPPDATA%\TEM`。
+| 下载 | 使用方式 |
+| --- | --- |
+| [Windows 安装版（.msi）](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-x64.msi) | 为当前用户安装后，从开始菜单打开 **TEM**。如需卸载，打开 **设置 → 应用 → 已安装的应用**。 |
+| [Windows 便携版（.zip）](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-windows-x64-portable.zip) | 解压后在解压目录中打开 `tem.exe`，无需安装。 |
+| [源码包（.zip）](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-source.zip) | 如需自行构建，可以下载并解压源码。 |
+| [SHA-256 校验文件](https://github.com/teiny/TEM/releases/download/v1.0.0/SHA256SUMS.txt) | 用 `Get-FileHash -Algorithm SHA256 <文件>` 计算下载文件的哈希值，再与清单比对。 |
 
-从源码构建 MSI 时，请先安装下文所列的 Windows 构建工具，再在仓库根目录通过 PowerShell 执行以下命令。
-安装包与第三方许可清单会生成在 `target/installer`。
+Windows 发布文件中的程序尚未签名，运行前请核对来源和 SHA-256。
+安装版和便携版均在 `%LOCALAPPDATA%\TEM` 保存书签、凭据库、信任的主机公钥和应用设置。卸载 TEM 或移除解压目录后，这些数据仍会保留。
+
+macOS 和 Linux 的正式发布包列入后续计划，目前在持续集成（CI）中进行开发构建和测试。
+
+### 构建 Windows 发布包
+
+请先安装下文所列的 Windows 构建工具，再在仓库根目录通过 PowerShell 执行以下命令。
+MSI、便携 ZIP 和第三方许可清单会生成在 `target/installer`。
 
 ```powershell
 cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo build --release --locked
 ./packaging/windows/notices.ps1
 ./packaging/windows/build-msi.ps1
+./packaging/windows/build-portable.ps1
 ```
 
 ## 构建与运行
@@ -349,7 +359,7 @@ cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact
 
 ## 项目资料
 
-[0.1.0 候选版说明](RELEASE_NOTES.md#简体中文) · [贡献指南](CONTRIBUTING.md#简体中文) · [私密反馈安全问题](SECURITY.md#简体中文)
+[1.0.0 发布说明](RELEASE_NOTES.md#简体中文) · [贡献指南](CONTRIBUTING.md#简体中文) · [私密反馈安全问题](SECURITY.md#简体中文)
 
 ## 开源协议
 

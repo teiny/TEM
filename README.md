@@ -17,9 +17,9 @@ same window. You can keep typing in the shell while files transfer.
 
 ## Features
 
-| Feature | What you can do in the current preview |
+| Feature | What you can do in TEM 1.0 |
 | --- | --- |
-| Local terminal | Open a terminal from Welcome. Use Windows PowerShell on Windows or your default shell on macOS and Linux. Type Chinese text, drag to select, and copy and paste. |
+| Local terminal | Open Windows PowerShell from Welcome. Type Chinese text, drag to select, and copy and paste. |
 | SSH login | Enter `ssh://user@host:port` in the address bar to connect or create a bookmark. Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
@@ -31,24 +31,33 @@ same window. You can keep typing in the shell while files transfer.
 | SFTP transfers | Drag and drop to upload, or transfer files and folders in batches, including nested and empty folders. Track progress by relative path, resolve conflicts, verify results and retry individual files. |
 | Settings | Search 42 settings in English or Chinese. Terminal colors follow the interface theme by default, or you can choose a fixed scheme. Adjust fonts, paste protection, SSH keepalives and vault locking. |
 
-Windows is the first installer target. CI builds the preview on Windows, macOS and Linux.
+## Windows downloads
 
-## Windows installer
+TEM 1.0.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. Both Windows packages run without Rust.
 
-The preview targets Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11.
-Run `TEM-0.1.0-x64.msi` to install for the current user, then open **TEM** from Start.
-The installer is unsigned. Check the package source and SHA-256 before running it.
-The installed app does not need Rust. Uninstall from **Settings → Apps → Installed apps**.
-Your bookmarks, credential vault, trusted host keys and settings remain in `%LOCALAPPDATA%\TEM`.
+| Download | How to use it |
+| --- | --- |
+| [Windows installer (.msi)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-x64.msi) | Install for the current user, then open **TEM** from Start. Uninstall from **Settings → Apps → Installed apps**. |
+| [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-windows-x64-portable.zip) | Extract the ZIP and open `tem.exe` in the extracted folder. No installation is needed. |
+| [Source archive (.zip)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-source.zip) | Extract the source if you want to build TEM locally. |
+| [SHA-256 checksums](https://github.com/teiny/TEM/releases/download/v1.0.0/SHA256SUMS.txt) | Compare the download with the listed hash using `Get-FileHash -Algorithm SHA256 <file>`. |
 
-To build the MSI from source, install the Windows build tools below and run these commands
-in PowerShell at the repository root. The installer and third-party notices go to `target/installer`.
+The Windows binaries are unsigned. Verify the source and SHA-256 before running them.
+Both packages use `%LOCALAPPDATA%\TEM` for bookmarks, the credential vault, trusted host keys and settings. Uninstalling TEM or removing the extracted files leaves that data in place.
+
+macOS and Linux release packages are planned for future versions. They currently have development builds and tests in CI.
+
+### Build the Windows packages
+
+Install the Windows build tools below and run these commands in PowerShell at the repository root.
+The MSI, portable ZIP and third-party notices go to `target/installer`.
 
 ```powershell
 cargo fetch --locked --target x86_64-pc-windows-msvc
 cargo build --release --locked
 ./packaging/windows/notices.ps1
 ./packaging/windows/build-msi.ps1
+./packaging/windows/build-portable.ps1
 ```
 
 ## Build and run
@@ -452,7 +461,7 @@ edits a file, resizes the terminal and verifies the saved contents.
 
 ## Project resources
 
-[0.1.0 candidate notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
+[1.0.0 release notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
 
 ## License
 
