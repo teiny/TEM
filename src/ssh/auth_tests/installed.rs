@@ -205,8 +205,8 @@ async fn installed_desktop_round_trip() {
         let _ = session.await;
         assert!(!account.contacted.load(Ordering::SeqCst));
 
+        // The address bar goes directly to login after a trusted host probe.
         sleep(Duration::from_millis(400)).await;
-        app.submit("").await;
         app.submit(USER).await;
         app.submit(&account.password).await;
         let (stream, _) = timeout(Duration::from_secs(8), listener.accept())
