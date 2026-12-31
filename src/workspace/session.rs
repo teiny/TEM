@@ -142,7 +142,13 @@ impl Workspace {
         if target.read(cx).resume.is_some() {
             target.update(cx, |tem, cx| {
                 if let Some(bookmark) = tem.resume.take().and_then(lookup) {
-                    tem.connect_bookmark(bookmark, LoginMode::Automatic, window, cx);
+                    tem.connect_bookmark(
+                        bookmark,
+                        LoginMode::Automatic,
+                        ShellPlacement::Pane,
+                        window,
+                        cx,
+                    );
                 }
             });
         }

@@ -1,6 +1,6 @@
 //! Preferences are shared by all windows on the GPUI foreground thread.
 use crate::bookmarks::vault_file::open_regular;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
@@ -162,7 +162,7 @@ pub(crate) fn appearance() -> appearance::Appearance {
     CURRENT.with_borrow(|settings| settings.appearance.clone())
 }
 
-pub(crate) fn activate(settings: Settings) {
+fn activate(settings: Settings) {
     crate::i18n::restored(settings.language.english());
     CURRENT.set(settings);
 }
@@ -174,9 +174,7 @@ pub(crate) fn set_for_test(settings: Settings) {
 
 #[cfg(not(all(test, windows)))]
 pub(crate) fn root() -> Result<PathBuf> {
-    Ok(dirs::data_local_dir()
-        .context("No local data directory")?
-        .join("TEM"))
+    crate::profile::root()
 }
 
 #[cfg(all(test, windows))]
@@ -188,7 +186,7 @@ thread_local! {
 pub(crate) fn root() -> Result<PathBuf> {
     TEST_ROOT
         .with_borrow(Clone::clone)
-        .context("No test profile")
+        .ok_or_else(|| anyhow::anyhow!("No test profile"))
 }
 
 #[cfg(all(test, windows))]
@@ -365,7 +363,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn status_language_switch_keeps_other_settings_on_restart() -> Result<()> {
+    fn saved_language_change_keeps_other_settings_on_restart() -> Result<()> {
         let dir = tempfile::tempdir()?;
         test_root(Some(dir.path().to_owned()));
         let mut settings = Settings {
@@ -374,7 +372,9 @@ mod tests {
             ..Settings::default()
         };
         set(settings.clone())?;
-        crate::i18n::toggle();
+        let mut edited = current();
+        edited.language = Language::English;
+        set(edited)?;
         settings.language = Language::English;
         test_root(None);
         assert_eq!(current(), Settings::default());

@@ -17,33 +17,34 @@ same window. You can keep typing in the shell while files transfer.
 
 ## Features
 
-| Feature | What you can do in TEM 1.0 |
+| Feature | What you can do in TEM 1.1 |
 | --- | --- |
 | Local terminal | Open Windows PowerShell from Welcome. Type Chinese text, drag to select, and copy and paste. |
-| SSH login | Enter `ssh://user@host:port` in the address bar to connect or create a bookmark. Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
+| SSH login | Search open tabs and saved bookmarks, or enter `ssh://user@host:port` in the address bar to connect or create a bookmark. Verify the host fingerprint and sign in with a password or private key. TEM blocks connections if the host key differs from the saved key. |
 | Jump host | Reach a destination through one SSH jump host. Verify each host and sign in separately, then use the shell and SFTP as usual. |
 | Local port forwarding | Forward local TCP ports through the current SSH session. View listeners or stop individual forwards from the status bar. |
 | Host bookmarks | Organize hosts in nested groups and connect with a single or double click. Automatically log in to a jump host and destination. Set the bell, timeout, keepalives, panel after login and SFTP starting folder per bookmark. |
 | Credentials and migration | Import Electerm hosts and groups, remember logins in an optional vault, merge bookmark JSON or move your full profile between devices using an encrypted `.tem` backup. Logs stay on the original device. |
 | Remote shell | Use Vim in full screen with automatic terminal resizing. After a disconnect, reconnect manually or return to the local shell. |
 | Tabs and split panes | Split a tab into up to eight panes. Run local shells or SSH sessions with separate search results and transfer queues. Optionally restore your layout at startup. |
-| File explorer | Browse local and remote folders in one sidebar, customize columns and sorting, and double-click remote files to download, preview or edit them. |
+| File explorer | Browse local and remote folders in one sidebar. Select highlighted rows and right-click to act on the selection. Double-click remote files to download, preview or edit them. |
 | SFTP transfers | Drag and drop to upload, or transfer files and folders in batches, including nested and empty folders. Track progress by relative path, resolve conflicts, verify results and retry individual files. |
-| Settings | Search 42 settings in English or Chinese. Terminal colors follow the interface theme by default, or you can choose a fixed scheme. Adjust fonts, paste protection, SSH keepalives and vault locking. |
+| Settings | Search 43 settings in English or Chinese. Terminal colors follow the interface theme by default, or you can choose a fixed scheme. Adjust fonts, paste protection, SSH keepalives and vault locking. |
+| Portable profiles | Set the profile directory in Settings or keep the profile next to the portable executable so they can move together. |
 
 ## Windows downloads
 
-TEM 1.0.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. Both Windows packages run without Rust.
+TEM 1.1.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. Both Windows packages run without Rust.
 
 | Download | How to use it |
 | --- | --- |
-| [Windows installer (.msi)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-x64.msi) | Install for the current user, then open **TEM** from Start. Uninstall from **Settings → Apps → Installed apps**. |
-| [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-windows-x64-portable.zip) | Extract the ZIP and open `tem.exe` in the extracted folder. No installation is needed. |
-| [Source archive (.zip)](https://github.com/teiny/TEM/releases/download/v1.0.0/TEM-1.0.0-source.zip) | Extract the source if you want to build TEM locally. |
-| [SHA-256 checksums](https://github.com/teiny/TEM/releases/download/v1.0.0/SHA256SUMS.txt) | Compare the download with the listed hash using `Get-FileHash -Algorithm SHA256 <file>`. |
+| [Windows installer (.msi)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-x64.msi) | Install for the current user, then open **TEM** from Start. Uninstall from **Settings → Apps → Installed apps**. |
+| [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-windows-x64-portable.zip) | Extract the ZIP and open `tem.exe` in the extracted folder. No installation is needed. |
+| [Source archive (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-source.zip) | Extract the source if you want to build TEM locally. |
+| [SHA-256 checksums](https://github.com/teiny/TEM/releases/download/v1.1.0/SHA256SUMS.txt) | Compare the download with the listed hash using `Get-FileHash -Algorithm SHA256 <file>`. |
 
 The Windows binaries are unsigned. Verify the source and SHA-256 before running them.
-Both packages use `%LOCALAPPDATA%\TEM` for bookmarks, the credential vault, trusted host keys and settings. Uninstalling TEM or removing the extracted files leaves that data in place.
+TEM normally uses `%LOCALAPPDATA%\TEM` for bookmarks, the credential vault, trusted host keys and settings. To use a different folder, see [Choose a profile directory](#choose-a-profile-directory).
 
 macOS and Linux release packages are planned for future versions. They currently have development builds and tests in CI.
 
@@ -88,6 +89,30 @@ Drag to select output. Use `Ctrl+Shift+C` to copy and `Ctrl+Shift+V` to paste.
 `Ctrl+C` interrupts the foreground command when no text is selected. After the
 local shell exits, the last screen stays visible until you close its pane.
 
+### Choose a profile directory
+
+Open **Settings → General → Profile Directory** to see which folder TEM is
+using. Click **Choose Folder…**, select a directory and restart TEM to use it.
+TEM loads any existing settings in the selected folder. The previous profile
+remains in its original folder. Choose **Use Automatic** to clear the selection
+for the next launch.
+
+For a profile that moves with the portable executable, use automatic selection
+and create a folder named `TEM-profile` beside the executable. Close TEM before
+moving the program and folder together. You can also start TEM with
+`--profile-dir <folder>`, for example `./tem.exe --profile-dir "D:\TEM Data"`
+in PowerShell or `cargo run --locked -- --profile-dir ./tem-data` from source.
+TEM creates the specified directory if needed and resolves relative paths from
+the launch working directory.
+
+TEM checks the command-line flag first, then the saved directory choice for the
+current user, then the adjacent `TEM-profile` directory, then the platform's
+default data directory (`%LOCALAPPDATA%\TEM` on Windows).
+The selected directory holds settings, saved layouts, bookmarks, trusted host
+keys and the credential vault. To use an existing profile in a different
+directory, close TEM before moving it. After relocating, reselect any private
+keys, custom shell or working directory whose absolute path has changed.
+
 ## Settings
 
 Click the gear at the bottom of the activity bar or press `Ctrl+,`. If the shortcut
@@ -96,7 +121,8 @@ or Chinese, filter by category, or choose **Modified** to review changes. A blue
 line marks each modified setting. Changes save automatically to `settings.json`.
 Reset one setting, a category or all settings. Press `Esc` to close the Settings tab.
 
-- **Display Language** — System is the default. TEM uses Simplified Chinese for Chinese locales and English otherwise. Switch languages manually in Settings or the status bar.
+- **Display Language** — System is the default. TEM uses Simplified Chinese for Chinese locales and English otherwise. Choose a language in **Settings → General → Display Language**.
+- **Profile Directory** — View the active profile and choose which directory TEM opens on the next launch.
 - **On Startup** — By default, TEM opens the Welcome page without starting a shell. You can start with a local terminal alone or with the bookmarks panel beside it.
 - **Restore Previous Session** — Off by default. Enable this to save the layout of up to 32 terminal tabs and 64 panes in total on normal exit. The saved layout takes precedence at startup. When a pane gains focus, TEM tries to reconnect only if its bookmark is unchanged. Host verification and authentication still apply. TEM leaves out one-off SSH connections, commands, output and transfers.
 - **Default Local Shell** — Windows offers Windows PowerShell (default), PowerShell 7 if installed, and CMD. macOS and Linux use the system shell by default. On any platform, choose a custom executable without arguments.
@@ -138,17 +164,18 @@ the dark terminal with a light interface, select **VS Code Dark** again.
 
 From Welcome or a terminal, click the address bar at the top or press `Ctrl+Alt+L` (also `⌘L` on macOS).
 Once connected, the bar shows the active pane's SSH address, such as `ssh://alice@example.org:2222`.
-If the address bar is hidden, press `Ctrl+Shift+H` to connect manually.
+When the title bar is hidden, the shortcut opens the address bar over the workspace.
 
+- **Search** — Type a keyword to see matching tabs and bookmarks as you type. Click a result or use ↑ and ↓, then Enter. A tab result switches to that tab. A bookmark result uses the selected profile and opens a tab once the remote shell is ready.
 - **Enter an address** — You can omit `ssh://`, the username or the port. Examples include `alice@example.org`, `example.org:2222` and `ssh://alice@[2001:db8::1]:22`. The default port is 22. TEM rejects passwords, paths, query strings and protocols other than SSH.
-- **Connect** — Press Enter to connect in a new tab. If exactly one bookmark matches the host, port and username, TEM connects using that bookmark. Otherwise, sign in manually. Verify the fingerprint on first use. Press Esc to cancel editing.
+- **Connect** — Press Enter with an SSH address to start connecting. TEM opens a new tab once the remote shell is ready. If the connection fails or you cancel, the current tab stays in place. To connect within the current local terminal pane, open the address bar using `Ctrl+Shift+H`, then enter the address. If exactly one bookmark matches the host, port and username, TEM uses it to connect. Otherwise, sign in manually. Verify the fingerprint on first use. Press Esc to cancel editing or close the connection dialog.
 - **Create a bookmark** — After entering an address or while connected to SSH, click the bookmark icon at the right of the address bar. While editing, you can also press `Tab` to select the bookmark button, then `Enter`. Review the prefilled connection details, fill in any missing fields and choose **Save**. If the full configuration matches an existing bookmark, TEM opens it for editing.
 
 ## First connection and transfer
 
-1. Choose **EN** at the bottom right if TEM opens in Chinese. Choose **中文** to switch back.
-2. Press `Ctrl+Shift+H`, enter the server address and press Enter. Compare the full fingerprint with the one provided by your administrator before choosing **Trust and Save**.
-3. Choose **Continue to Login**, enter your username, then use a password or select a private key. Choose **Log In**. Check the account and host in the status bar.
+1. If TEM opens in Chinese, press `Ctrl+,` and choose **通用 (General) → 界面语言 (Display Language) → English**. Press Esc to return.
+2. In the address bar, enter the server address and press Enter. Compare the full fingerprint with the one provided by your administrator before choosing **Trust and Save**.
+3. Enter your username if needed, then use a password or select a private key. Choose **Log In**. Check the account and host in the status bar.
 4. Press `Ctrl+Shift+E`. Choose a writable destination in the remote section of the Explorer. Select a small test file in the local section and choose **Upload**. When it finishes, download it into a different local folder and compare the contents.
 
 ## Manage host bookmarks
@@ -159,7 +186,7 @@ as you work in the terminal. Use the files and bookmark icons in the activity
 bar to switch panels or collapse the sidebar.
 
 - **Create** — Click **+** to add a bookmark. Enter a name, host and username, choose password or private key login and click **Save**. Use the folder icon with a **+** to create a group. Enter `Beijing/Production` to create two levels at once.
-- **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. A single click connects in a new tab by default. Set **Settings → SSH & Bookmarks → Open bookmarks** to **Double click** to select with one click. In either mode, use ↑ and ↓ and press Enter to connect. Existing sessions and transfers keep running.
+- **Find and connect** — Separate keywords with spaces, for example `Beijing admin`, to search across groups, names, addresses and usernames. A single click connects by default. Set **Settings → SSH & Bookmarks → Open bookmarks** to **Double click** to select with one click. In either mode, use ↑ and ↓ and press Enter to connect. TEM opens the session in a new tab after the shell is ready. Existing sessions and transfers keep running.
 - **Organize** — Click **…** on a row or right-click it to duplicate a bookmark, edit, move or delete an item. Press `F2` to edit the selection. Drag a bookmark or group onto another group to move it, or onto **ALL HOSTS** to return it to the top level. Only empty groups can be deleted.
 
 Choose **Via Jump Host** in a bookmark to specify the address, username and login
@@ -251,24 +278,24 @@ local logs, terminal output, transfer records, caches and temporary files alone.
 
 ## Verify an SSH host
 
-To connect manually, press `Ctrl+Shift+H`, choose **Connect to SSH Host** on
-the Welcome page or click **SSH** in the status bar. Enter a hostname or
-IP address, optionally followed by a port, for example `example.org:2222` or
-`[::1]:2222`. The default port is 22. Press Enter to start the handshake.
+Choose **Connect to SSH Host** on the Welcome page or click **SSH** in the
+status bar to focus the address bar. Enter a hostname or IP address, optionally
+followed by a port, as in `example.org:2222` or `[::1]:2222`. The default port
+is 22. Press Enter to start the handshake.
 
 On first use, compare the full SHA-256 fingerprint with one obtained from
 the server administrator through a trusted channel. Choose **Trust and Save** or press `Ctrl+Enter` only if the fingerprints match.
 Choose **Reject** or press `Esc` to leave the host untrusted.
 
-TEM stores one public key per host and port under `TEM/host-keys` in your
-local application data directory. It leaves OpenSSH's `known_hosts` untouched.
+TEM stores one public key per host and port in the `host-keys` folder of the
+active profile. OpenSSH continues to use its own `known_hosts` file.
 A changed key blocks the connection. TEM shows both fingerprints and keeps
 the original record. Contact the administrator before trying again.
 
 ## Log in over SSH
 
-When connecting manually with `Ctrl+Shift+H`, verify the host and choose
-**Continue to Login** or press Enter. Enter your username, then choose a method.
+When connecting directly from the address bar, the login form appears after
+host verification. Enter your username if needed, then choose a method.
 
 - **Password** — Enter your SSH account password.
 - **Private Key** — Choose **Choose Key** to open a
@@ -283,9 +310,9 @@ or passphrase and try again.
 
 ## Connect through a jump host
 
-1. In a local terminal, press `Ctrl+Shift+H`. Choose **Via Jump Host**. In the first address field of the manual connection dialog, `Ctrl+J` switches between this mode and **Direct**.
-2. Enter the jump host, for example `gateway.example.org:22`. Verify its fingerprint and log in. TEM does not request a shell on this host.
-3. Enter the destination, for example `app.internal:2222`. Check the destination's own fingerprint and log in with its credentials.
+1. In the address bar, enter the destination, such as `app.internal:2222`, and press `Ctrl+J`.
+2. Enter the jump host, such as `gateway.example.org:22`. Verify its fingerprint, then choose **Continue to Login** and sign in. TEM uses the jump host to forward the connection.
+3. TEM starts verification for the destination you entered. Check its fingerprint separately and sign in with the destination credentials.
 
 The jump host resolves the destination name and must allow SSH `direct-tcpip` channels.
 TEM never falls back to a direct connection. Each host can use a different password or private key.
@@ -344,8 +371,8 @@ dismiss the overlay before typing into the terminal.
 
 The upper section shows local files. Use the open-folder button to choose another
 folder or drive. After SSH login, the lower section shows remote files.
-Click a directory to enter it, the up arrow to visit its parent, or the circular
-arrow to refresh. Click either section heading to collapse or expand it.
+Double-click a directory to enter it. Use the up arrow to visit its parent or
+the circular arrow to refresh. Click either section heading to collapse or expand it.
 
 Use **Settings → Files & SFTP** to customize both listings.
 
@@ -375,13 +402,15 @@ copy and discards any changes you have yet to send back.
 
 ## Transfer files and folders over SFTP
 
-Open both the local and remote directories in the Explorer. Click a file
-to select it. **Click a folder name** to open it or **check the box on the right**
-to select the entire folder. Ctrl-click (Cmd-click on macOS) toggles individual
-items. Shift-click selects a range. You can select files and folders together.
+Open both the local and remote directories in the Explorer. Single-click a file
+or folder to select it. The row background shows the selection. Ctrl-click
+(Cmd-click on macOS) toggles individual items and Shift-click selects a range.
+Right-click a highlighted row to act on the whole selection. Right-click a
+different row to select that item and open its menu. The menu also lets you
+open one selected folder or use the configured preview or edit action on one remote file.
 
-- Choose **Upload** in the local section to send the selection to the current remote directory.
-- Choose **Download** in the remote section to save the selection in the current local directory.
+- Choose **Upload** in the local section or **Upload to Remote Folder** in its menu to send the selection to the current remote directory.
+- Choose **Download** in the remote section or **Download to Local Folder** in its menu to save the selection in the current local directory.
 - Drag regular files or folders from a single directory in your system file manager onto the open remote section. TEM asks you to confirm the destination by default. To skip this prompt, choose **Upload directly** in **Settings → Files & SFTP → Drag and drop uploads**.
 
 For example, uploading `项目资料` to `/work` puts `项目资料/子目录/data.txt` at
@@ -461,7 +490,7 @@ edits a file, resizes the terminal and verifies the saved contents.
 
 ## Project resources
 
-[1.0.0 release notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
+[1.1.0 release notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
 
 ## License
 

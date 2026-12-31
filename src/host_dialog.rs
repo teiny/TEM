@@ -36,18 +36,26 @@ enum Route {
 }
 
 enum State {
-    Input,
+    JumpAddress,
     Checking,
     Confirm(Prompt),
     Done(Result<Verified, Failure>),
     Login,
     ReadingCredential,
     Authenticating,
+    OpeningShell,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ShellPlacement {
+    Pane,
+    Tab { show_bookmarks: bool },
 }
 
 pub(crate) struct HostDialog {
     parent: WeakEntity<Tem>,
     focus: FocusHandle,
+    previous: Option<FocusHandle>,
     address: String,
     selection: Range<usize>,
     invalid: bool,
@@ -62,6 +70,7 @@ pub(crate) struct HostDialog {
     automatic: bool,
     directory: String,
     reconnect: bool,
+    placement: ShellPlacement,
     task: Option<Task<()>>,
 }
 
@@ -69,174 +78,186 @@ impl Tem {
     pub(crate) fn connect_uri(
         &mut self,
         bookmark: Bookmark,
+        placement: ShellPlacement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connect_preset(bookmark, None, window, cx);
+        self.show_ssh_dialog(placement, window, cx, |dialog, cx| {
+            dialog.address = bookmark.address;
+            dialog.login = LoginForm::prefilled(bookmark.username, None);
+            dialog.probe(true, cx);
+        });
+    }
+
+    pub(crate) fn connect_via_uri(
+        &mut self,
+        bookmark: Bookmark,
+        placement: ShellPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_ssh_dialog(placement, window, cx, |dialog, _| {
+            dialog.route = Route::Jump {
+                destination: bookmark.address,
+                form: LoginForm::prefilled(bookmark.username, None),
+            };
+            dialog.state = State::JumpAddress;
+        });
     }
 
     pub(crate) fn connect_bookmark(
         &mut self,
         bookmark: Bookmark,
         mode: LoginMode,
+        placement: ShellPlacement,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.connect_preset(bookmark, Some(mode), window, cx);
-    }
-
-    fn connect_preset(
-        &mut self,
-        bookmark: Bookmark,
-        mode: Option<LoginMode>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.host_dialog.is_some() || self.remote.is_some() {
+        if matches!(placement, ShellPlacement::Pane) && self.remote.is_some() {
             return;
         }
-        self.open_host_dialog(window, cx);
-        if let Some(dialog) = &self.host_dialog {
-            dialog.update(cx, |dialog, cx| {
-                #[cfg(all(test, windows))]
-                {
-                    dialog.store = self
-                        .bookmark_test_root
-                        .as_ref()
-                        .map(|root| HostStore::new(root.join("host-keys")));
-                }
-                let Some(mode) = mode else {
-                    // An unsaved URI carries only the address and optional username.
-                    dialog.address = bookmark.address;
-                    dialog.login = LoginForm::prefilled(bookmark.username, None);
-                    dialog.probe(true, cx);
-                    return;
+        self.show_ssh_dialog(placement, window, cx, |dialog, cx| {
+            dialog.bookmarked = true;
+            dialog.bookmark_name = bookmark.name;
+            dialog.bookmark_group = bookmark.group;
+            dialog.terminal = bookmark.terminal;
+            dialog.automatic = mode == LoginMode::Automatic;
+            dialog.directory = bookmark.directory;
+            let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
+            if let Some(jump) = bookmark.jump {
+                dialog.address = jump.address;
+                dialog.login = LoginForm::prefilled(jump.username, jump.key_path);
+                dialog.route = Route::Jump {
+                    destination: bookmark.address,
+                    form: destination,
                 };
-                dialog.bookmarked = true;
-                dialog.bookmark_name = bookmark.name;
-                dialog.bookmark_group = bookmark.group;
-                dialog.terminal = bookmark.terminal;
-                dialog.automatic = mode == LoginMode::Automatic;
-                dialog.directory = bookmark.directory;
-                let destination = LoginForm::prefilled(bookmark.username, bookmark.key_path);
-                if let Some(jump) = bookmark.jump {
-                    dialog.address = jump.address;
-                    dialog.login = LoginForm::prefilled(jump.username, jump.key_path);
-                    dialog.route = Route::Jump {
-                        destination: bookmark.address,
-                        form: destination,
-                    };
-                } else {
-                    dialog.address = bookmark.address;
-                    dialog.login = destination;
-                }
-                dialog.start(cx);
-            });
-        }
+            } else {
+                dialog.address = bookmark.address;
+                dialog.login = destination;
+            }
+            dialog.probe(false, cx);
+        });
     }
 
-    pub(crate) fn open_host_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.page, crate::Page::Terminal) {
-            return self.new_connection(window, cx);
-        }
+    pub(crate) fn reconnect_ssh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.remote.as_ref().filter(|remote| remote.ended()) else {
+            return;
+        };
+        let target = remote.target.clone();
+        self.show_ssh_dialog(ShellPlacement::Pane, window, cx, |dialog, _| {
+            let login = LoginForm::reconnect(&target);
+            if let Some(hop) = target.via {
+                dialog.address = hop.address;
+                dialog.login = LoginForm::prefilled(hop.username, hop.key_path);
+                dialog.route = Route::Jump {
+                    destination: target.address,
+                    form: login,
+                };
+            } else {
+                dialog.address = target.address;
+                dialog.login = login;
+            }
+            dialog.state = State::Login;
+            dialog.store = Some(target.store);
+            dialog.bookmarked = target.bookmarked;
+            dialog.bookmark_name = target.bookmark_name;
+            dialog.bookmark_group = target.bookmark_group;
+            dialog.terminal = target.terminal;
+            dialog.directory = target.directory;
+            dialog.reconnect = true;
+        });
+    }
+
+    fn show_ssh_dialog(
+        &mut self,
+        placement: ShellPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        initialize: impl FnOnce(&mut HostDialog, &mut Context<HostDialog>),
+    ) {
         if self.dialog_open() || !self.composition.text.is_empty() {
             return;
         }
-        let target = match &self.remote {
-            Some(remote) if remote.ended() => Some(&remote.target),
-            Some(_) => return,
-            None => None,
-        };
+        let store = HostStore::local();
+        #[cfg(all(test, windows))]
+        let store = self
+            .bookmark_test_root
+            .as_ref()
+            .map(|root| HostStore::new(root.join("host-keys")))
+            .or(store);
         let parent = cx.weak_entity();
         self.host_dialog = Some(cx.new(|cx| {
             let focus = cx.focus_handle();
+            let previous = window.focused(cx);
             window.focus(&focus, cx);
-            let (address, login, route) = match target {
-                Some(t) if let Some(hop) = &t.via => (
-                    hop.address.clone(),
-                    LoginForm::prefilled(hop.username.clone(), hop.key_path.clone()),
-                    Route::Jump {
-                        destination: t.address.clone(),
-                        form: LoginForm::reconnect(t),
-                    },
-                ),
-                Some(t) => (t.address.clone(), LoginForm::reconnect(t), Route::Direct),
-                None => Default::default(),
-            };
-            HostDialog {
+            let mut dialog = HostDialog {
                 parent,
                 focus,
-                address,
+                previous,
+                address: String::new(),
                 selection: 0..0,
                 invalid: false,
-                state: if target.is_some() {
-                    State::Login
-                } else {
-                    State::Input
-                },
-                store: target.map(|t| t.store.clone()).or_else(HostStore::local),
-                login,
-                route,
-                bookmarked: target.is_some_and(|t| t.bookmarked),
-                bookmark_name: target.map(|t| t.bookmark_name.clone()).unwrap_or_default(),
-                bookmark_group: target.map(|t| t.bookmark_group.clone()).unwrap_or_default(),
-                terminal: target.map(|t| t.terminal).unwrap_or_default(),
+                state: State::Checking,
+                store,
+                login: LoginForm::default(),
+                route: Route::Direct,
+                bookmarked: false,
+                bookmark_name: String::new(),
+                bookmark_group: String::new(),
+                terminal: TerminalOverrides::default(),
                 automatic: false,
-                directory: target.map(|t| t.directory.clone()).unwrap_or_default(),
-                reconnect: target.is_some(),
+                directory: String::new(),
+                reconnect: false,
+                placement,
                 task: None,
-            }
+            };
+            initialize(&mut dialog, cx);
+            dialog
         }));
         cx.notify();
     }
 }
 
 impl HostDialog {
-    fn toggle_jump(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.state, State::Input) || self.reconnect {
-            return;
-        }
-        match &self.route {
-            Route::Direct => {
-                if self.invalid {
-                    // A rejected edit must not restore an older destination
-                    // or its bookmarked key after the jump login.
-                    self.address.clear();
-                    self.login = LoginForm::default();
-                }
-                self.route = Route::Jump {
-                    destination: std::mem::take(&mut self.address),
-                    form: std::mem::take(&mut self.login),
-                };
-            }
-            Route::Jump { .. } => {
-                if let Route::Jump { destination, form } = std::mem::take(&mut self.route) {
-                    self.address = destination;
-                    self.login = form;
-                }
-            }
-            Route::Via { .. } => return,
-        }
-        self.invalid = false;
-        self.selection = self.address.len()..self.address.len();
-        cx.notify();
-    }
-
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Dropping both the pending decision and task closes the worker channels.
-        self.state = State::Input;
+        self.state = State::Checking;
         self.login = LoginForm::default();
         self.route = Route::Direct;
         self.task.take();
+        let previous = self.previous.take();
         let _ = self.parent.update(cx, |tem, cx| {
             tem.host_dialog = None;
-            window.focus(&tem.focus, cx);
+            window.focus(previous.as_ref().unwrap_or(&tem.focus), cx);
             cx.notify();
         });
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
-        self.probe(false, cx);
+    fn verify_jump(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, State::JumpAddress) && !self.invalid {
+            self.probe(false, cx);
+        }
+    }
+
+    fn can_edit_jump_address(&self) -> bool {
+        matches!(self.route, Route::Jump { .. }) && !self.bookmarked && !self.reconnect
+    }
+
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.state, State::Done(Err(_))) {
+            return;
+        }
+        self.automatic = false;
+        if self.can_edit_jump_address() {
+            self.state = State::JumpAddress;
+            self.selection = 0..self.address.len();
+            window.notify_text_input_changed(&self.focus);
+            cx.notify();
+        } else {
+            let quick_login =
+                !self.bookmarked && !self.reconnect && matches!(self.route, Route::Direct);
+            self.probe(quick_login, cx);
+        }
     }
 
     fn jump_handle(&self) -> Option<Jump> {
@@ -247,11 +268,12 @@ impl HostDialog {
     }
 
     fn probe(&mut self, quick_login: bool, cx: &mut Context<Self>) {
-        if !matches!(self.state, State::Input) || self.invalid {
-            return;
-        }
         let Ok(endpoint) = Endpoint::parse(&self.address) else {
-            self.invalid = true;
+            if matches!(self.state, State::JumpAddress) {
+                self.invalid = true;
+            } else {
+                self.state = State::Done(Err(Failure::Connection));
+            }
             cx.notify();
             return;
         };
@@ -316,7 +338,7 @@ impl HostDialog {
     fn edit(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
         // Host labels use ASCII (punycode for international names). Reject a
         // malformed paste as a whole instead of silently changing the target.
-        if !matches!(self.state, State::Input) {
+        if !matches!(self.state, State::JumpAddress) {
             return;
         }
         if self.address.get(range.clone()).is_none()
@@ -328,13 +350,8 @@ impl HostDialog {
             self.invalid = true;
         } else {
             let caret = range.start + text.len();
-            // An edited address is a new target. Never carry the bookmark's key to it.
+            // The typed jump address can change without changing the destination.
             self.login = LoginForm::default();
-            self.bookmarked = false;
-            self.bookmark_name.clear();
-            self.bookmark_group.clear();
-            self.terminal = TerminalOverrides::default();
-            self.directory.clear();
             self.address.replace_range(range, text);
             self.selection = caret..caret;
             self.invalid = false;
@@ -359,12 +376,11 @@ impl HostDialog {
             && !event.is_held
         {
             self.decide(true, cx);
-        } else if matches!(self.state, State::Input) {
+        } else if matches!(self.state, State::JumpAddress) {
             let selection = self.selection.clone();
             let len = self.address.len();
             match key {
-                "enter" if !event.is_held => self.start(cx),
-                "j" if modifiers.control && !event.is_held => self.toggle_jump(cx),
+                "enter" if !event.is_held => self.verify_jump(cx),
                 "a" if modifiers.control || modifiers.platform => self.selection = 0..len,
                 "v" if modifiers.control || modifiers.platform => {
                     if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -454,7 +470,7 @@ impl EntityInputHandler for HostDialog {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let text = match self.state {
-            State::Input => self.address.get(r.clone())?.to_owned(),
+            State::JumpAddress => self.address.get(r.clone())?.to_owned(),
             State::Login => self.login.text_for_range(r.clone())?,
             _ => return None,
         };
@@ -469,7 +485,7 @@ impl EntityInputHandler for HostDialog {
     ) -> Option<UTF16Selection> {
         Some(UTF16Selection {
             range: match self.state {
-                State::Input => self.selection.clone(),
+                State::JumpAddress => self.selection.clone(),
                 State::Login => self.login.selection(),
                 _ => return None,
             },
@@ -559,27 +575,6 @@ impl Render for HostDialog {
         let columns = ((window.viewport_size().width - px(88.)) / px(8.5)).clamp(6., 54.) as usize;
         let mut body = div().flex().flex_col().gap_2();
         let mut actions = div().flex().justify_end().gap_2().flex_wrap();
-        let jumping = matches!(self.route, Route::Jump { .. });
-        if matches!(self.state, State::Input)
-            && !self.reconnect
-            && !matches!(self.route, Route::Via { .. })
-        {
-            let mode = |via: bool, label, cx: &mut Context<Self>| {
-                button(label, jumping == via).on_click(cx.listener(move |this, _, _, cx| {
-                    if matches!(this.route, Route::Jump { .. }) != via {
-                        this.toggle_jump(cx);
-                    }
-                }))
-            };
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(mode(false, tr("直连", "Direct"), cx))
-                    .child(mode(true, tr("通过跳板机", "Via Jump Host"), cx)),
-            );
-        }
         let address_label = |address: &str| {
             // Never obscure the identity of a host awaiting a trust decision.
             if matches!(
@@ -592,12 +587,17 @@ impl Render for HostDialog {
             }
         };
         match &self.route {
-            Route::Jump { .. } => {
+            Route::Jump { destination, .. } => {
                 body = body.child(
                     div()
                         .text_color(rgb(0x75beff))
                         .child(tr("1 / 2   跳板机", "1 / 2   Jump host")),
                 );
+                if matches!(self.state, State::JumpAddress) {
+                    body = body
+                        .child(tr("目标主机", "Destination"))
+                        .child(code(&address_label(destination), columns));
+                }
             }
             Route::Via { hop, .. } => {
                 body = body
@@ -609,15 +609,15 @@ impl Render for HostDialog {
             }
             Route::Direct => {}
         }
-        if !matches!(self.state, State::Input) {
+        if !matches!(self.state, State::JumpAddress) {
             body = body.child(code(&address_label(&self.address), columns));
         }
         let title = match &self.state {
-            State::Input => {
+            State::JumpAddress => {
                 body = body
                     .child(tr(
-                        "输入主机名或 IP，可选端口，默认 22。",
-                        "Enter a hostname or IP address. The port defaults to 22.",
+                        "输入跳板机主机名或 IP，可选端口，默认 22。",
+                        "Enter the jump hostname or IP address. The port defaults to 22.",
                     ))
                     .child(self.field(cx))
                     .when(self.invalid, |b| {
@@ -626,17 +626,10 @@ impl Render for HostDialog {
                             "Check the address and port, e.g. [::1]:2222.",
                         )))
                     })
-                    .child(div().text_color(rgb(0xababab)).child(if jumping {
-                        tr(
-                            "先登录跳板机，再核验目标主机。",
-                            "Log in to the jump host first, then verify the destination.",
-                        )
-                    } else {
-                        tr(
-                            "先核验主机身份，核验通过后可继续登录。",
-                            "Verify the host before logging in.",
-                        )
-                    }));
+                    .child(div().text_color(rgb(0xababab)).child(tr(
+                        "先登录跳板机，再核验目标主机。",
+                        "Log in to the jump host first, then verify the destination.",
+                    )));
                 actions = actions
                     .child(
                         button(tr("取消", "Cancel"), false)
@@ -644,9 +637,9 @@ impl Render for HostDialog {
                     )
                     .child(
                         button(tr("核验", "Verify"), true)
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.verify_jump(cx))),
                     );
-                tr("核验 SSH 主机", "Verify SSH Host")
+                tr("核验 SSH 跳板机", "Verify SSH Jump Host")
             }
             State::Checking => {
                 actions = actions.child(
@@ -714,15 +707,17 @@ impl Render for HostDialog {
                     tr("SSH 登录", "SSH Login")
                 }
             }
-            State::ReadingCredential | State::Authenticating => {
+            State::ReadingCredential | State::Authenticating | State::OpeningShell => {
                 actions = actions.child(
                     button(tr("取消", "Cancel"), false)
                         .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),
                 );
-                if matches!(self.state, State::ReadingCredential) {
-                    tr("正在读取登录凭据…", "Reading login credential…")
-                } else {
-                    tr("正在核对主机并登录…", "Verifying host and logging in…")
+                match self.state {
+                    State::ReadingCredential => {
+                        tr("正在读取登录凭据…", "Reading login credential…")
+                    }
+                    State::OpeningShell => tr("正在打开远程终端…", "Opening the remote terminal…"),
+                    _ => tr("正在核对主机并登录…", "Verifying host and logging in…"),
                 }
             }
             State::Done(status) => {
@@ -760,8 +755,8 @@ impl Render for HostDialog {
                         "SSH handshake failed. Check the address, port and network.",
                     ),
                     Err(Failure::Untrusted) => tr(
-                        "主机记录已丢失。请返回并重新核验主机身份。",
-                        "The saved host key is missing. Go back and verify the host again.",
+                        "主机记录已丢失。请重新核验主机身份。",
+                        "The saved host key is missing. Verify the host again.",
                     ),
                     Err(Failure::Authentication | Failure::KeyFile | Failure::PrivateKey) => tr(
                         "登录失败。请重新核验后重试。",
@@ -781,14 +776,20 @@ impl Render for HostDialog {
                 };
                 body = body.child(message);
                 actions = actions
-                    .child(button(tr("返回", "Back"), false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.automatic = false;
-                            this.state = State::Input;
-                            this.selection = 0..this.address.len();
-                            cx.notify();
+                    .when(
+                        status.is_err() && !matches!(status, Err(Failure::Jump)),
+                        |line| {
+                            let label = if self.can_edit_jump_address() {
+                                tr("返回", "Back")
+                            } else {
+                                tr("重试", "Retry")
+                            };
+                            line.child(
+                                button(label, false)
+                                    .on_click(cx.listener(|this, _, w, cx| this.retry(w, cx))),
+                            )
                         },
-                    )))
+                    )
                     .child(
                         button(tr("关闭", "Close"), status.is_err())
                             .on_click(cx.listener(|this, _, w, cx| this.close(w, cx))),

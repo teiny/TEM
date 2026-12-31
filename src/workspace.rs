@@ -7,14 +7,18 @@ mod panes;
 pub(crate) mod session;
 mod split;
 
+pub(crate) use address::AddressConnection;
+
 use crate::appearance::{px, rgb};
 use crate::{
     Page, Tem,
     bookmarks::{Bookmark, LoginMode},
     explorer::{Hint, Icon, Layout, icon},
     frame::{ACCENT, BORDER, CHROME, FOREGROUND, MUTED},
+    host_dialog::ShellPlacement,
     i18n::tr,
     preferences::{self, ExitPolicy, LastTab, Startup},
+    remote::ShellConnection,
     screen::BACKGROUND,
     settings::SettingsPage,
 };
@@ -40,6 +44,19 @@ impl Tab {
 
     fn current(&self) -> &Entity<Tem> {
         &self.panes[self.focused]
+    }
+
+    fn label(&self, index: usize, pane: &Tem) -> String {
+        match &pane.remote {
+            Some(remote) => remote.title(),
+            None if matches!(pane.page, Page::Settings(_)) => tr("设置", "Settings").to_owned(),
+            None if matches!(pane.page, Page::Welcome) => tr("欢迎", "Welcome").to_owned(),
+            None if self.panes.len() > 1 => tr(
+                format!("终端组 {}", index + 1),
+                format!("Terminal Group {}", index + 1),
+            ),
+            None => format!("{} {}", pane.shell_name, index + 1),
+        }
     }
 
     fn split(&mut self, axis: Axis, pane: Entity<Tem>) {
@@ -135,30 +152,45 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(tab) = self.new_ssh_tab(window, cx) {
-            tab.update(cx, |pane, cx| {
-                if Layout::can_dock(window.viewport_size().width) {
-                    pane.open_bookmarks(window, cx);
-                }
-                pane.connect_bookmark(bookmark, mode, window, cx);
+        if !self.confirming_exit {
+            self.tabs[self.active].current().update(cx, |pane, cx| {
+                let placement = ShellPlacement::Tab {
+                    show_bookmarks: true,
+                };
+                pane.connect_bookmark(bookmark, mode, placement, window, cx);
             });
         }
     }
 
-    fn new_ssh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<Tem>> {
+    pub(crate) fn show_connected_tab(
+        &mut self,
+        source: gpui::EntityId,
+        connection: ShellConnection,
+        show_bookmarks: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.tabs[self.active].current();
+        if current.entity_id() != source {
+            return;
+        }
         #[cfg(all(test, windows))]
-        let root = self.tabs[self.active]
-            .current()
-            .read(cx)
-            .bookmark_test_root
-            .clone();
+        let root = current.read(cx).bookmark_test_root.clone();
         let next = self.tabs.len();
         self.act(Action::New, window, cx);
-        // A modal or IME composition may have prevented creating a tab.
-        let pane = self.tabs.get(next)?.current().clone();
-        #[cfg(all(test, windows))]
-        pane.update(cx, |pane, _| pane.bookmark_test_root = root);
-        Some(pane)
+        if let Some(tab) = self.tabs.get(next) {
+            tab.current().update(cx, |pane, cx| {
+                #[cfg(all(test, windows))]
+                {
+                    pane.bookmark_test_root = root;
+                }
+                if show_bookmarks && Layout::can_dock(window.viewport_size().width) {
+                    pane.open_bookmarks(window, cx);
+                }
+                pane.attach_shell(connection, true, cx);
+                window.focus(&pane.focus, cx);
+            });
+        }
     }
 
     fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -214,14 +246,22 @@ impl Workspace {
                     .or_else(|| {
                         self.tabs
                             .iter()
-                            .rposition(|tab| matches!(tab.current().read(cx).page, Page::Terminal))
+                            .rposition(|tab| match tab.current().read(cx).page {
+                                Page::Terminal => true,
+                                Page::Welcome => matches!(action, Action::Connect),
+                                Page::Settings(_) => false,
+                            })
                     });
-                let target = if matches!(action, Action::Connect) {
-                    Action::New
-                } else {
-                    index.map_or(Action::New, Action::Select)
-                };
-                self.act(target, window, cx);
+                if index.is_none() && matches!(action, Action::Connect) {
+                    let bar = self.tabs[self.active]
+                        .current()
+                        .read(cx)
+                        .address_bar
+                        .clone();
+                    bar.update(cx, |bar, cx| bar.focus(window, cx));
+                    return;
+                }
+                self.act(index.map_or(Action::New, Action::Select), window, cx);
                 self.tabs[self.active]
                     .current()
                     .update(cx, |tem, cx| match action {
@@ -229,7 +269,7 @@ impl Workspace {
                             tem.open_bookmarks(window, cx)
                         }
                         Action::Files if !tem.files_open => tem.toggle_files(window, cx),
-                        Action::Connect => tem.open_host_dialog(window, cx),
+                        Action::Connect => tem.focus_ssh_address(window, cx),
                         _ => {}
                     });
                 return;
@@ -302,16 +342,28 @@ impl Workspace {
             && !mods.shift
             && ((mods.control && mods.alt && !mods.platform)
                 || (cfg!(target_os = "macos") && mods.platform && !mods.control && !mods.alt))
-            && !matches!(tab.current().read(cx).page, Page::Settings(_))
         {
-            let bar = tab.current().read(cx).address_bar.clone();
-            bar.update(cx, |bar, cx| bar.focus(window, cx));
+            if !event.is_held {
+                if matches!(tab.current().read(cx).page, Page::Settings(_)) {
+                    self.act(Action::Connect, window, cx);
+                } else {
+                    let bar = tab.current().read(cx).address_bar.clone();
+                    bar.update(cx, |bar, cx| bar.focus(window, cx));
+                }
+            }
             cx.stop_propagation();
             return;
         }
         if key.key == "escape"
             && mods == Default::default()
             && let Page::Settings(page) = &tab.current().read(cx).page
+            && !tab.current().read(cx).dialog_open()
+            && !tab
+                .current()
+                .read(cx)
+                .address_bar
+                .read(cx)
+                .is_focused(window)
             && !page.read(cx).should_handle_escape()
         {
             if !event.is_held {
@@ -401,16 +453,7 @@ impl Tem {
                 group.current().read(cx)
             };
             let count = group.panes.len();
-            let label = match &tab.remote {
-                Some(r) => r.title(),
-                None if matches!(tab.page, Page::Settings(_)) => tr("设置", "Settings").to_owned(),
-                None if matches!(tab.page, Page::Welcome) => tr("欢迎", "Welcome").to_owned(),
-                None if count > 1 => tr(
-                    format!("终端组 {}", index + 1),
-                    format!("Terminal Group {}", index + 1),
-                ),
-                None => format!("{} {}", tab.shell_name, index + 1),
-            };
+            let label = group.label(index, tab);
             let title = if count > 1 {
                 tr(
                     format!("{label} · {count} 个窗格"),

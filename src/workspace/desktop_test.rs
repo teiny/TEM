@@ -173,7 +173,13 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
                 assert_eq!((ws.active, ws.tabs.len()), (index, index + 1));
                 ws.tabs[index].current().update(cx, |tem, cx| {
                     let grid = tem.layout(window).grid;
-                    tem.attach_shell(host.target, grid, host.shell, host.events, cx);
+                    let connection = crate::remote::ShellConnection::new(
+                        host.target,
+                        grid,
+                        host.shell,
+                        host.events,
+                    );
+                    tem.attach_shell(connection, false, cx);
                 });
             })
             .unwrap();

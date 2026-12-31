@@ -142,6 +142,17 @@ fn controls(
 }
 
 impl Tem {
+    pub(crate) fn focus_ssh_address(&self, window: &Window, cx: &mut Context<Self>) {
+        if matches!(self.page, Page::Settings(_)) {
+            return self.new_connection(window, cx);
+        }
+        let in_pane = matches!(self.page, Page::Terminal) && self.remote.is_none();
+        let bar = self.address_bar.clone();
+        window.defer(cx, move |w, cx| {
+            bar.update(cx, |bar, cx| bar.focus_for_connection(in_pane, w, cx))
+        });
+    }
+
     fn titlebar(&self, window: &Window) -> Div {
         let width = window.viewport_size().width;
         let mac = cfg!(target_os = "macos");
@@ -176,13 +187,22 @@ impl Tem {
                             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("TEM")),
                     ),
             )
-            .when(address::visible(window, self), |d| {
+            .when(address::in_titlebar(window, self), |d| {
+                let width = (width * 0.52).min(width - px(224.)).min(px(650.));
                 d.child(
                     div()
+                        .relative()
                         .flex_none()
                         .h(px(25.))
-                        .w((width * 0.52).min(width - px(224.)).min(px(650.)))
-                        .child(self.address_bar.clone()),
+                        .w(width)
+                        .child(gpui::deferred(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(width)
+                                .child(self.address_bar.clone()),
+                        )),
                 )
             })
             .child(
@@ -198,13 +218,8 @@ impl Tem {
     }
 
     pub(crate) fn frame(&self, body: Div, window: &Window, cx: &mut Context<Self>) -> Div {
-        if !address::visible(window, self) && self.address_bar.read(cx).focus.is_focused(window) {
-            // Resizing or entering fullscreen can unmount a focused editor.
-            let address = self.address_bar.clone();
-            window.defer(cx, move |w, cx| {
-                address.update(cx, |bar, cx| bar.dismiss(w, cx))
-            });
-        }
+        let floating_address =
+            !address::in_titlebar(window, self) && self.address_bar.read(cx).is_focused(window);
         let root = div()
             .opacity(crate::preferences::appearance().opacity as f32 / 100.)
             .relative()
@@ -213,7 +228,19 @@ impl Tem {
             .flex()
             .flex_col()
             .when(height(window) > px(0.), |d| d.child(self.titlebar(window)))
-            .child(body);
+            .child(body)
+            .when(floating_address, |d| {
+                let width = (window.viewport_size().width - px(16.)).min(px(650.));
+                d.child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .top(px(8.) + height(window))
+                        .left((window.viewport_size().width - width) / 2.)
+                        .w(width)
+                        .text_size(px(12.))
+                        .child(self.address_bar.clone()),
+                ))
+            });
         root.when(cfg!(target_os = "linux"), |d| resize::with_edges(d, window))
     }
 
@@ -271,7 +298,13 @@ impl Tem {
                                     })
                                     .into()
                                 })
-                                .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+                                .on_click(cx.listener(|tem, _, w, cx| {
+                                    if tem.remote.is_some() {
+                                        tem.reconnect_ssh(w, cx);
+                                    } else {
+                                        tem.focus_ssh_address(w, cx);
+                                    }
+                                }))
                         })
                         .child(icon(Icon::Remote, 16., 0xffffff))
                         .child("SSH"),
@@ -383,23 +416,5 @@ impl Tem {
                 )
             })
             .when(terminal && grid.cols >= 42, |bar| bar.child("UTF-8"))
-            .child(
-                div()
-                    .id("language")
-                    .flex_none()
-                    .cursor_pointer()
-                    .px_1()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .hover(|s| s.bg(rgb(0x383838)))
-                    .tooltip(|_, cx| cx.new(|_| Hint(crate::i18n::hint().into())).into())
-                    .on_click(cx.listener(|_, _, window, cx| {
-                        crate::i18n::toggle();
-                        window.refresh();
-                        cx.notify();
-                    }))
-                    .child(tr("EN", "中文")),
-            )
     }
 }

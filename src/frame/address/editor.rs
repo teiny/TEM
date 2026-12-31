@@ -87,6 +87,7 @@ impl AddressBar {
         cx: &mut Context<Self>,
     ) {
         self.bookmark_selected = false;
+        self.selected = None;
         if !self.focus.is_focused(w) || event.click_count > 1 {
             self.focus(w, cx);
         } else if let Some(at) = self.field.hit(event.position.x) {
@@ -133,16 +134,28 @@ impl AddressBar {
         if key != "enter" && key != "tab" {
             self.bookmark_selected = false;
         }
+        if !matches!(key, "up" | "down" | "enter") {
+            self.selected = None;
+        }
         match key {
             "escape" => self.dismiss(w, cx),
+            "up" | "down" if mods == Default::default() => {
+                self.move_suggestion(key == "down", cx);
+            }
             "enter" => {
+                if !event.is_held && (self.bookmark_selected || !self.accept_suggestion(w, cx)) {
+                    self.submit(self.bookmark_selected, false, w, cx);
+                }
+            }
+            "j" if mods.control && !mods.shift && !mods.alt && !mods.platform => {
                 if !event.is_held {
-                    self.submit(self.bookmark_selected, w, cx)
+                    self.submit(false, true, w, cx);
                 }
             }
             "tab" if !command && !mods.alt => {
                 if !event.is_held {
                     self.bookmark_selected = !self.bookmark_selected;
+                    self.selected = None;
                 }
             }
             "a" if command => self.field.select_all(),
@@ -194,6 +207,8 @@ impl AddressBar {
             return None;
         }
         self.bookmark_selected = false;
+        self.selected = None;
+        self.scroll.set_offset(point(px(0.), px(0.)));
         let inserted = self.field.replace(range, text);
         self.error = if inserted.is_none() {
             Some(tr("请输入一行 SSH 地址", "Enter one SSH address"))
@@ -214,6 +229,7 @@ impl AddressBar {
                 self.field.move_to(1, false);
             }
         }
+        self.searching = self.error.is_none();
         w.notify_text_input_changed(&self.focus);
         w.invalidate_character_coordinates();
         cx.notify();
@@ -229,15 +245,17 @@ impl AddressBar {
                 w.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
                 view.update(cx, |bar, cx| {
                     let field = &mut bar.field;
-                    let mut style = w.text_style();
-                    let text = if field.text.is_empty() {
-                        style.color =
-                            rgb(if bar.error.is_some() { 0xf48771 } else { MUTED }).into();
-                        bar.error.unwrap_or("ssh://user@host:port").to_owned()
+                    let (text, color) = if field.text.is_empty() {
+                        (
+                            bar.error.unwrap_or_else(super::placeholder).to_owned(),
+                            if bar.error.is_some() { 0xf48771 } else { MUTED },
+                        )
                     } else {
-                        field.text.clone()
+                        (field.text.clone(), FOREGROUND)
                     };
-                    let run = style.to_run(text.len());
+                    let mut run = w.text_style().to_run(text.len());
+                    // The deferred canvas cannot depend on the title bar's text style.
+                    run.color = rgb(color).into();
                     let line = w
                         .text_system()
                         .shape_line(text.into(), px(12.), &[run], None);

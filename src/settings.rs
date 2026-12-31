@@ -1,10 +1,10 @@
-//! User settings live in their own tab. Read the current profile on every
-//! render so the status-bar language switch and backup restores stay in sync.
+//! User settings live in their own tab and render from the current profile.
 mod appearance;
 mod files;
 mod fonts;
 mod interaction;
 mod network;
+mod profile_directory;
 mod search;
 
 use crate::appearance::{px, rgb};
@@ -50,6 +50,7 @@ impl Section {
 enum Item {
     Language,
     Startup,
+    ProfileDirectory,
     Exit,
     LastTab,
     Shell,
@@ -65,6 +66,7 @@ impl Item {
     fn all() -> impl Iterator<Item = Self> {
         [
             Self::Language,
+            Self::ProfileDirectory,
             Self::Startup,
             Self::Exit,
             Self::LastTab,
@@ -98,6 +100,7 @@ impl Item {
             Self::Files(item) => item.title(),
             Self::Restore => ("启动时恢复上次会话", "Restore Previous Session"),
             Self::Language => ("界面语言", "Display Language"),
+            Self::ProfileDirectory => ("配置目录", "Profile Directory"),
             Self::Startup => ("启动时打开", "On Startup"),
             Self::Exit => ("退出前确认", "Confirm Before Exit"),
             Self::LastTab => ("关闭最后一个标签页", "When the Last Tab Closes"),
@@ -119,6 +122,10 @@ impl Item {
             Self::Language => (
                 "立即切换 TEM 的界面语言。",
                 "Change the interface language immediately.",
+            ),
+            Self::ProfileDirectory => (
+                "选择下次启动时使用的配置目录。现有文件留在原目录。",
+                "Choose the profile directory for the next launch. Existing files stay in their original folders.",
             ),
             Self::Startup => (
                 "选择下次启动 TEM 时显示的内容。",
@@ -151,6 +158,9 @@ impl Item {
             Self::Files(item) => item.keywords(),
             Self::Restore => "启动 会话 还原 重开 ssh startup tabs reopen",
             Self::Language => "中文 简体 英文 跟随系统 english system locale",
+            Self::ProfileDirectory => {
+                "设置 存储 路径 便携 数据 portable data storage config folder path"
+            }
             Self::Startup => "书签 面板 欢迎页 本地终端 bookmarks welcome terminal",
             Self::Exit => {
                 "关闭 窗口 活动 连接 总是 从不 window close quit transfer active always never"
@@ -178,6 +188,7 @@ impl Item {
                 reset != *settings
             }
             Self::Language => settings.language != default.language,
+            Self::ProfileDirectory => false,
             Self::Startup => settings.startup != default.startup,
             Self::Exit => settings.exit != default.exit,
             Self::LastTab => settings.last_tab != default.last_tab,
@@ -195,6 +206,7 @@ impl Item {
             Self::Files(item) => item.reset(settings),
             Self::Restore => settings.restore_session = false,
             Self::Language => settings.language = default.language,
+            Self::ProfileDirectory => {} // Reset with the launcher control on this row.
             Self::Startup => settings.startup = default.startup,
             Self::Exit => settings.exit = default.exit,
             Self::LastTab => settings.last_tab = default.last_tab,
@@ -215,6 +227,7 @@ pub(crate) struct SettingsPage {
     scroll: ScrollHandle,
     confirm_reset: Option<Section>,
     error: Option<String>,
+    saved_profile: anyhow::Result<Option<std::path::PathBuf>>,
 }
 
 impl SettingsPage {
@@ -227,6 +240,7 @@ impl SettingsPage {
             scroll: ScrollHandle::new(),
             confirm_reset: None,
             error: None,
+            saved_profile: crate::profile::saved_directory(),
         };
         page.focus(window, cx);
         page
@@ -245,6 +259,25 @@ impl SettingsPage {
     #[cfg(all(test, windows))]
     pub(crate) fn query(&self) -> &str {
         &self.search.text
+    }
+
+    fn item_modified(&self, item: Item, settings: &Settings) -> bool {
+        if item == Item::ProfileDirectory {
+            self.saved_profile.as_ref().is_ok_and(Option::is_some)
+        } else {
+            item.modified(settings)
+        }
+    }
+
+    fn matching_items<'a>(&'a self, settings: &'a Settings) -> impl Iterator<Item = Item> + 'a {
+        Item::all().filter(|&item| {
+            let in_section = match self.section {
+                Section::All => true,
+                Section::Modified => self.item_modified(item, settings),
+                section => section == item.section(),
+            };
+            in_section && item.matches(&self.search.text)
+        })
     }
 
     fn save(&mut self, settings: Settings, cx: &mut Context<Self>) {
@@ -506,7 +539,7 @@ fn path_label(path: &str) -> Stateful<Div> {
         .child(path.to_owned())
 }
 
-fn control(item: Item, s: &Settings, cx: &Context<SettingsPage>) -> Div {
+fn control(item: Item, s: &Settings, page: &SettingsPage, cx: &Context<SettingsPage>) -> Div {
     match item {
         Item::Appearance(item) => item.control(s, cx),
         Item::Interaction(item) => item.control(s, cx),
@@ -518,6 +551,7 @@ fn control(item: Item, s: &Settings, cx: &Context<SettingsPage>) -> Div {
             |s, v| s.restore_session = v,
             cx,
         ),
+        Item::ProfileDirectory => profile_directory::control(&page.saved_profile, cx),
         Item::Language => choices(
             s.language,
             [
@@ -641,8 +675,13 @@ fn link(text: &'static str) -> Stateful<Div> {
         .child(text)
 }
 
-fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<Div> {
-    let changed = item.modified(settings);
+fn row(
+    item: Item,
+    settings: &Settings,
+    page: &SettingsPage,
+    cx: &Context<SettingsPage>,
+) -> Stateful<Div> {
+    let changed = page.item_modified(item, settings);
     let (zh, en) = item.title();
     let (detail, description) = item.description();
     div()
@@ -669,7 +708,7 @@ fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<
                         .text_color(rgb(0xe8e8e8))
                         .child(tr(zh, en)),
                 )
-                .when(changed, |d| {
+                .when(changed && item != Item::ProfileDirectory, |d| {
                     d.child(link(tr("重置", "Reset")).on_click(cx.listener(
                         move |page, _, _, cx| {
                             let mut settings = preferences::current();
@@ -685,7 +724,7 @@ fn row(item: Item, settings: &Settings, cx: &Context<SettingsPage>) -> Stateful<
                 .text_color(rgb(0xb5b5b5))
                 .child(tr(detail, description)),
         )
-        .child(control(item, settings, cx))
+        .child(control(item, settings, page, cx))
 }
 
 impl SettingsPage {
@@ -737,7 +776,9 @@ impl SettingsPage {
                     .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
                     .child(section.label())
                     .when(section == Section::Modified, |d| {
-                        let n = Item::all().filter(|i| i.modified(settings)).count();
+                        let n = Item::all()
+                            .filter(|&item| self.item_modified(item, settings))
+                            .count();
                         d.child(
                             div()
                                 .text_size(px(12.))
@@ -766,8 +807,13 @@ impl SettingsPage {
         if let Some(section) = self.confirm_reset {
             let question = if section == Section::All {
                 tr(
-                    "将全部设置恢复为默认值？",
-                    "Reset all settings to defaults?",
+                    "将当前配置目录内的全部设置恢复为默认值？",
+                    "Reset all settings stored in the current profile to defaults?",
+                )
+            } else if section == Section::General {
+                tr(
+                    "重置当前配置目录内保存的通用设置？",
+                    "Reset the general settings stored in the current profile?",
                 )
             } else {
                 tr(
@@ -818,16 +864,7 @@ impl Render for SettingsPage {
             return picker.render(self, &settings, window, cx);
         }
         let wide = window.viewport_size().width >= px(690.);
-        let results: Vec<_> = Item::all()
-            .filter(|item| {
-                let in_section = match self.section {
-                    Section::All => true,
-                    Section::Modified => item.modified(&settings),
-                    section => section == item.section(),
-                };
-                in_section && item.matches(&self.search.text)
-            })
-            .collect();
+        let results: Vec<_> = self.matching_items(&settings).collect();
         let list = div()
             .id("settings-list")
             .flex_1()
@@ -846,7 +883,7 @@ impl Render for SettingsPage {
                 };
                 d.child(div().p_3().text_color(rgb(MUTED)).child(msg))
             })
-            .children(results.iter().map(|&item| row(item, &settings, cx)));
+            .children(results.iter().map(|&item| row(item, &settings, self, cx)));
         div()
             .size_full()
             .flex()
@@ -889,7 +926,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_has_42_independently_searchable_settings() {
+    fn catalog_has_43_independently_searchable_settings() {
         let mut seen = std::collections::HashSet::new();
         for item in Item::all() {
             let (zh, en) = item.title();
@@ -897,7 +934,8 @@ mod tests {
             assert!(item.matches(zh) && item.matches(en));
             assert!(!item.modified(&Settings::default()));
         }
-        assert_eq!(seen.len(), 42);
+        assert_eq!(seen.len(), 43);
+        assert!(Item::ProfileDirectory.section() == Section::General);
     }
 
     #[test]
@@ -906,6 +944,7 @@ mod tests {
             (Item::Shell, "PowerShell  默认"),
             (Item::Language, "英文 system"),
             (Item::Directory, "启动  working"),
+            (Item::ProfileDirectory, "配置 portable"),
             (Item::Exit, "SSH 确认"),
         ] {
             assert!(item.matches(words));

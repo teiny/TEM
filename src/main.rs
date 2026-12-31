@@ -433,17 +433,73 @@ impl Render for Tem {
     }
 }
 
-fn main() {
+struct StartupError(String);
+
+impl Render for StartupError {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .bg(gpui::rgb(frame::CHROME))
+            .text_color(gpui::rgb(frame::FOREGROUND))
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(i18n::tr("无法启动 TEM", "Unable to start TEM")),
+            )
+            .child(self.0.clone())
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    let startup = profile::init();
+    let exit = if let Err(error) = &startup {
+        eprintln!("Unable to start TEM: {error:#}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    };
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
-            i18n::init();
-            let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
-            let window = cx.open_window(frame::options("TEM", bounds), |window, cx| {
-                cx.new(|cx| workspace::Workspace::new(window, cx))
-            });
+        .run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                if let Err(error) = window.await {
+                let opened = match startup {
+                    Ok(()) => cx
+                        .update(|cx| {
+                            i18n::init();
+                            let bounds = Bounds::centered(None, size(px(960.0), px(600.0)), cx);
+                            cx.open_window(frame::options("TEM", bounds), |window, cx| {
+                                cx.new(|cx| workspace::Workspace::new(window, cx))
+                            })
+                        })
+                        .await
+                        .map(drop),
+                    Err(error) => cx
+                        .update(|cx| {
+                            i18n::restored(preferences::Language::System.english());
+                            let options = gpui::WindowOptions {
+                                window_bounds: Some(gpui::WindowBounds::Windowed(
+                                    Bounds::centered(None, size(px(520.0), px(200.0)), cx),
+                                )),
+                                titlebar: Some(gpui::TitlebarOptions {
+                                    title: Some("TEM".into()),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            };
+                            cx.open_window(options, move |_, cx| {
+                                cx.new(|_| StartupError(format!("{error:#}")))
+                            })
+                        })
+                        .await
+                        .map(drop),
+                };
+                if let Err(error) = opened {
                     eprintln!("Failed to open TEM: {error:#}");
                     std::process::exit(1);
                 }
@@ -451,4 +507,5 @@ fn main() {
             })
             .detach();
         });
+    exit
 }

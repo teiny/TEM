@@ -7,10 +7,13 @@ use crate::{
     PADDING, Page, Tem,
     frame::{self, ACCENT, BORDER, CHROME, FOREGROUND, MUTED, STATUS_HEIGHT},
     i18n::tr,
-    preferences::files::{Files, SizeUnit},
+    preferences::files::{DoubleClick, Files, SizeUnit},
     screen::{BACKGROUND, GridSize},
 };
-use gpui::{Context, Div, Pixels, Size, Stateful, Window, div, prelude::*, uniform_list};
+use gpui::{
+    Context, Div, MouseButton, Pixels, Size, Stateful, Window, anchored, deferred, div, prelude::*,
+    uniform_list,
+};
 use std::rc::Rc;
 
 const RAIL: f32 = 48.;
@@ -112,13 +115,13 @@ fn transfer_button(side: Side, selected: bool, enabled: bool, cx: &Context<Tem>)
         )
     } else if cfg!(target_os = "macos") {
         tr(
-            "选择文件或勾选文件夹，按住 ⌘ 或 Shift 可多选",
-            "Select files or check folders. Hold ⌘ or Shift to select more",
+            "单击选中文件或文件夹，按住 ⌘ 或 Shift 可多选",
+            "Click files or folders to select. Hold ⌘ or Shift to select more",
         )
     } else {
         tr(
-            "选择文件或勾选文件夹，按住 Ctrl 或 Shift 可多选",
-            "Select files or check folders. Hold Ctrl or Shift to select more",
+            "单击选中文件或文件夹，按住 Ctrl 或 Shift 可多选",
+            "Click files or folders to select. Hold Ctrl or Shift to select more",
         )
     };
     let color = if enabled { 0xffffff } else { MUTED };
@@ -197,39 +200,6 @@ pub(super) fn formatted_size(bytes: u64, unit: SizeUnit) -> String {
     format!("{size:.1} {unit}")
 }
 
-fn folder_checkbox(selected: bool) -> Stateful<Div> {
-    let hint = if selected {
-        tr("取消选择此文件夹", "Deselect this folder")
-    } else {
-        tr(
-            "选择此文件夹及其内容",
-            "Select this folder and its contents",
-        )
-    };
-    div()
-        .id("select-folder")
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .hover(|s| s.bg(rgb(0x454545)))
-        .tooltip(move |_, cx| cx.new(|_| Hint(hint.to_owned())).into())
-        .child(
-            div()
-                .size(px(15.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(3.))
-                .border_1()
-                .border_color(rgb(if selected { ACCENT } else { MUTED }))
-                .bg(rgb(if selected { ACCENT } else { 0x252526 }))
-                .when(selected, |d| d.child(icon(Icon::Check, 13., 0xffffff))),
-        )
-}
-
 fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
     let files = Files::current();
     let details = files.modified || files.permissions;
@@ -258,38 +228,10 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                         tr("此项不支持传输", "This item can’t be transferred")
                     )
                 };
-                let click = |checkbox: bool| {
-                    let view = view.clone();
-                    let listing = entries.clone();
-                    move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
-                        if checkbox {
-                            cx.stop_propagation();
-                        }
-                        let modifiers = event.modifiers();
-                        let additive = modifiers.secondary(cx) || (checkbox && !modifiers.shift);
-                        let _ = view.update(cx, |tem, cx| {
-                            let Some(pane) = tem.pane_mut(side) else {
-                                return;
-                            };
-                            // A refresh can finish between painting a row and clicking it.
-                            if !Rc::ptr_eq(&listing, &pane.entries) {
-                                return;
-                            }
-                            if additive || modifiers.shift {
-                                pane.select(index, additive, modifiers.shift);
-                                cx.notify();
-                            } else if side == Side::Remote
-                                && event.click_count() == 2
-                                && listing[index].transferable
-                                && !listing[index].directory
-                            {
-                                tem.remote_file(index, window, cx);
-                            } else {
-                                tem.activate_entry(side, index, cx);
-                            }
-                        });
-                    }
-                };
+                let row_view = view.clone();
+                let row_listing = entries.clone();
+                let menu_view = view.clone();
+                let menu_listing = entries.clone();
                 div()
                     .id(("file", index))
                     .h(px(if details { 40. } else { 24. }))
@@ -301,10 +243,49 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                     .gap_2()
                     .when(available, |d| d.cursor_pointer())
                     .when(!available, |d| d.opacity(0.6))
-                    .when(active, |d| d.bg(rgb(0x37373d)))
+                    .when(active, |d| d.bg(rgb(0x094771)))
                     .when(!active, |d| d.hover(|s| s.bg(rgb(0x2a2d2e))))
                     .tooltip(move |_, cx| cx.new(|_| Hint(label.clone())).into())
-                    .on_click(click(false))
+                    .on_click(move |event, window, cx| {
+                        let modifiers = event.modifiers();
+                        let additive = modifiers.secondary(cx);
+                        let _ = row_view.update(cx, |tem, cx| {
+                            let Some(pane) = tem.pane_mut(side) else {
+                                return;
+                            };
+                            // A refresh can finish between painting a row and clicking it.
+                            if !Rc::ptr_eq(&row_listing, &pane.entries) {
+                                return;
+                            }
+                            let entry = &row_listing[index];
+                            if event.click_count() == 2 && !additive && !modifiers.shift {
+                                if entry.directory || entry.symlink {
+                                    tem.activate_entry(side, index, cx);
+                                    return;
+                                }
+                                if side == Side::Remote && entry.transferable {
+                                    tem.remote_file(index, window, cx);
+                                    return;
+                                }
+                            }
+                            pane.select(index, additive, modifiers.shift);
+                            cx.notify();
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                        let _ = menu_view.update(cx, |tem, cx| {
+                            let Some(pane) = tem.pane_mut(side) else {
+                                return;
+                            };
+                            if Rc::ptr_eq(&menu_listing, &pane.entries)
+                                && pane.select_for_menu(index)
+                            {
+                                pane.menu = Some(event.position);
+                                window.focus(&tem.focus, cx);
+                                cx.notify();
+                            }
+                        });
+                    })
                     .child(icon(kind, 16., color))
                     .child(
                         div()
@@ -358,9 +339,6 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
                                 )
                             }),
                     )
-                    .when(entry.directory && entry.transferable, |d| {
-                        d.child(folder_checkbox(active).on_click(click(true)))
-                    })
                     .when_some(
                         entry
                             .size
@@ -382,6 +360,104 @@ fn rows(pane: &Pane, side: Side, cx: &Context<Tem>) -> impl IntoElement {
     .flex_1()
     .min_h_0()
     .w_full()
+}
+
+#[derive(Clone, Copy)]
+enum FileAction {
+    OpenFolder(usize),
+    OpenRemoteFile(usize),
+    Transfer,
+}
+
+fn file_menu(
+    pane: &Pane,
+    side: Side,
+    can_transfer: bool,
+    cx: &Context<Tem>,
+) -> Option<impl IntoElement> {
+    let position = pane.menu?;
+    let settings = Files::current();
+    let action = |label: &'static str, enabled: bool, action: FileAction| {
+        let entries = pane.entries.clone();
+        let selected = pane.selected.clone();
+        div()
+            .id(label)
+            .h(px(26.))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .child(label)
+            .when(!enabled, |d| d.text_color(rgb(MUTED)))
+            .when(enabled, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.bg(rgb(0x04395e)))
+                    .on_click(cx.listener(move |tem, _, window, cx| {
+                        let Some(pane) = tem.pane_mut(side) else {
+                            return;
+                        };
+                        // A menu drawn for an older listing or selection cannot act on a new one.
+                        if pane.menu != Some(position)
+                            || !Rc::ptr_eq(&entries, &pane.entries)
+                            || !Rc::ptr_eq(&selected, &pane.selected)
+                        {
+                            return;
+                        }
+                        pane.menu = None;
+                        match action {
+                            FileAction::OpenFolder(index) => tem.activate_entry(side, index, cx),
+                            FileAction::OpenRemoteFile(index) => tem.remote_file(index, window, cx),
+                            FileAction::Transfer => tem.start_transfer(side, window, cx),
+                        }
+                        cx.notify();
+                    }))
+            })
+    };
+    let mut menu = div()
+        .id("file-menu")
+        .occlude()
+        .min_w(px(182.))
+        .p_1()
+        .rounded_md()
+        .shadow_lg()
+        .bg(rgb(0x252526))
+        .border_1()
+        .border_color(rgb(BORDER))
+        .on_mouse_down_out(cx.listener(move |tem, _, _, cx| {
+            if let Some(pane) = tem.pane_mut(side) {
+                pane.menu = None;
+                cx.notify();
+            }
+        }));
+    if pane.selected.len() == 1
+        && let Some(&index) = pane.selected.first()
+        && let Some(entry) = pane.entries.get(index)
+    {
+        if entry.directory {
+            menu = menu.child(action(
+                tr("打开文件夹", "Open Folder"),
+                true,
+                FileAction::OpenFolder(index),
+            ));
+        } else if side == Side::Remote && settings.double_click != DoubleClick::Download {
+            let label = if settings.double_click == DoubleClick::Edit {
+                tr("编辑文本", "Edit Text")
+            } else {
+                tr("预览文本", "Preview Text")
+            };
+            menu = menu.child(action(label, true, FileAction::OpenRemoteFile(index)));
+        }
+    }
+    let transfer = match side {
+        Side::Local => tr("上传到当前远程目录", "Upload to Remote Folder"),
+        Side::Remote => tr("下载到当前本地目录", "Download to Local Folder"),
+    };
+    Some(deferred(
+        anchored()
+            .position(position)
+            .snap_to_window()
+            .child(menu.child(action(transfer, can_transfer, FileAction::Transfer))),
+    ))
 }
 
 fn note(text: &'static str) -> Div {
@@ -413,6 +489,7 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
                         return;
                     };
                     pane.folded = !pane.folded;
+                    pane.menu = None;
                     if !pane.folded && pane.pending.is_none() {
                         tem.reopen_files(side, cx);
                     }
@@ -570,7 +647,9 @@ fn section(side: Side, pane: &Pane, enabled: bool, cx: &Context<Tem>) -> impl In
     } else if pane.entries.is_empty() {
         panel.child(note(tr("空目录", "Empty folder")))
     } else {
-        panel.child(rows(pane, side, cx))
+        panel
+            .child(rows(pane, side, cx))
+            .children(file_menu(pane, side, enabled, cx))
     }
 }
 
@@ -730,7 +809,13 @@ impl Tem {
                             .hover(|s| s.bg(rgb(0x026ec1)))
                             .cursor_pointer()
                             .text_color(rgb(0xffffff))
-                            .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx)))
+                            .on_click(cx.listener(|tem, _, w, cx| {
+                                if tem.remote.is_some() {
+                                    tem.reconnect_ssh(w, cx);
+                                } else {
+                                    tem.focus_ssh_address(w, cx);
+                                }
+                            }))
                             .child(if remote.is_some() {
                                 tr("重新连接 SSH", "Reconnect SSH")
                             } else {

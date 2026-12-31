@@ -33,6 +33,45 @@ pub(crate) struct Remote {
     sync_timer: Option<Task<()>>,
 }
 
+pub(crate) struct ShellConnection {
+    target: LoginTarget,
+    grid: GridSize,
+    shell: RemoteShell,
+    events: Receiver<ShellEvent>,
+    screen: Screen,
+}
+
+impl ShellConnection {
+    pub(crate) fn new(
+        target: LoginTarget,
+        grid: GridSize,
+        shell: RemoteShell,
+        events: Receiver<ShellEvent>,
+    ) -> Self {
+        let mut screen = Screen::new(grid);
+        screen.bell_override = target.terminal.bell;
+        Self {
+            target,
+            grid,
+            shell,
+            events,
+            screen,
+        }
+    }
+
+    pub(crate) async fn wait_ready(&mut self) -> Result<(), ShellEnd> {
+        // Servers can send banner output before acknowledging the shell request.
+        loop {
+            match self.events.recv().await {
+                Ok(ShellEvent::Ready) => return Ok(()),
+                Ok(ShellEvent::Closed(reason)) => return Err(reason),
+                Ok(ShellEvent::Data(bytes)) => self.shell.write(&self.screen.feed(&bytes)),
+                Err(_) => return Err(ShellEnd::Disconnected),
+            }
+        }
+    }
+}
+
 impl Remote {
     pub fn title(&self) -> String {
         network::current().session_title(
@@ -149,18 +188,27 @@ impl Remote {
 impl Tem {
     pub(crate) fn attach_shell(
         &mut self,
-        target: LoginTarget,
-        grid: GridSize,
-        shell: RemoteShell,
-        events: Receiver<ShellEvent>,
+        connection: ShellConnection,
+        ready: bool,
         cx: &mut Context<Self>,
     ) {
+        let ShellConnection {
+            target,
+            grid,
+            shell,
+            events,
+            screen,
+        } = connection;
         let pump = cx.spawn(async move |view, cx| {
+            let mut first_event = ready.then_some(ShellEvent::Ready);
             loop {
-                let first = events
-                    .recv()
-                    .await
-                    .unwrap_or(ShellEvent::Closed(ShellEnd::Disconnected));
+                let first = match first_event.take() {
+                    Some(first) => first,
+                    None => events
+                        .recv()
+                        .await
+                        .unwrap_or(ShellEvent::Closed(ShellEnd::Disconnected)),
+                };
                 let running = view.update(cx, |this, cx| {
                     let Some(remote) = this.remote.as_mut() else {
                         return false;
@@ -217,8 +265,6 @@ impl Tem {
             .unwrap_or_default();
         transfers.stop();
         self.find = None;
-        let mut screen = Screen::new(grid);
-        screen.bell_override = target.terminal.bell;
         self.remote = Some(Remote {
             target,
             screen,
@@ -293,7 +339,7 @@ impl Tem {
                         .bg(rgb(0x0e639c))
                         .hover(|s| s.bg(rgb(0x1177bb)))
                         .text_color(rgb(0xffffff))
-                        .on_click(cx.listener(|this, _, w, cx| this.open_host_dialog(w, cx)))
+                        .on_click(cx.listener(|this, _, w, cx| this.reconnect_ssh(w, cx)))
                         .child(tr("重新连接", "Reconnect")),
                 ),
         )

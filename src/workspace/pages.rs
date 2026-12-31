@@ -170,7 +170,7 @@ impl Tem {
                             tr("连接到 SSH 主机", "Connect to SSH Host"),
                             "Ctrl+Shift+H",
                         )
-                        .on_click(cx.listener(|tem, _, w, cx| tem.open_host_dialog(w, cx))),
+                        .on_click(cx.listener(|tem, _, w, cx| tem.focus_ssh_address(w, cx))),
                     )
                     .child(
                         link(

@@ -6,6 +6,8 @@ use crate::bookmarks::{
 };
 use crate::host_dialog::LoginTarget;
 
+pub(crate) const EARLY_SHELL_BANNER: &str = "EARLY-SHELL-BANNER";
+
 pub(crate) struct SavedHost {
     pub dir: tempfile::TempDir,
     pub bookmark: Bookmark,
@@ -16,6 +18,18 @@ pub(crate) struct SavedHost {
 // Exercise both connections through the real UI. The first is only the host
 // key probe, and only the second may receive an authentication request.
 pub(crate) async fn saved_host(use_key: bool) -> SavedHost {
+    saved_host_with_shell(use_key, Terminal::Echo(3)).await
+}
+
+pub(crate) async fn shell_refusing_host() -> SavedHost {
+    saved_host_with_shell(true, Terminal::DenyShell).await
+}
+
+pub(crate) async fn early_banner_host() -> SavedHost {
+    saved_host_with_shell(true, Terminal::EchoWithEarlyBanner(3)).await
+}
+
+async fn saved_host_with_shell(use_key: bool, shell: Terminal) -> SavedHost {
     let (send, ready) = bounded(1);
     spawn_worker(async move {
         let dir = tempfile::tempdir().unwrap();
@@ -59,7 +73,7 @@ pub(crate) async fn saved_host(use_key: bool) -> SavedHost {
             ..Default::default()
         });
         let serve = async {
-            for terminal in [Terminal::Disabled, Terminal::Echo(3)] {
+            for (terminal, authenticated) in [(Terminal::Disabled, false), (shell, true)] {
                 let (stream, peer) = fixture.listener.accept().await.unwrap();
                 assert!(peer.ip().is_loopback());
                 let handler = fixture
@@ -71,7 +85,7 @@ pub(crate) async fn saved_host(use_key: bool) -> SavedHost {
                 let _ = session.await;
                 assert_eq!(
                     fixture.account.contacted.load(Ordering::SeqCst),
-                    matches!(terminal, Terminal::Echo(3))
+                    authenticated
                 );
             }
         };
