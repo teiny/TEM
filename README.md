@@ -54,9 +54,8 @@ TEM 1.1.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. B
 | [Windows installer (.msi)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-x64.msi) | Install for the current user, then open **TEM** from Start. Uninstall from **Settings → Apps → Installed apps**. |
 | [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-windows-x64-portable.zip) | Extract the ZIP, keeping the included `.tem` folder next to `tem.exe`, and open `tem.exe`. |
 | [Source code (.zip)](https://github.com/teiny/TEM/archive/refs/tags/v1.1.0.zip) | Extract GitHub's archive for the `v1.1.0` tag to build TEM locally. |
-| [SHA-256 checksums](https://github.com/teiny/TEM/releases/download/v1.1.0/SHA256SUMS.txt) | Check the installer or portable ZIP with `Get-FileHash -Algorithm SHA256 <file>`. |
 
-The Windows binaries are unsigned. Verify the source and SHA-256 before running them.
+The Windows binaries are unsigned. Use `Get-FileHash -Algorithm SHA256 <file>` and compare the result with the SHA-256 digest shown next to the file on the [GitHub release page](https://github.com/teiny/TEM/releases/tag/v1.1.0).
 TEM normally uses `%LOCALAPPDATA%\TEM\.tem` for bookmarks, the credential vault, trusted host keys and settings. To use a different folder, see [Choose a profile directory](#choose-a-profile-directory).
 
 macOS and Linux release packages are planned for future versions. They currently have development builds and tests in CI.
