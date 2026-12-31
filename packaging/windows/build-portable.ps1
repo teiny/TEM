@@ -46,6 +46,9 @@ try {
         foreach ($name in $files.Keys) {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $files[$name].FullName, $name)
         }
+        # Add the portable profile directory without reading any profile files.
+        $profile = $archive.CreateEntry('.tem/')
+        $profile.ExternalAttributes = 0x10
     } finally { $archive.Dispose() }
     Move-Item -LiteralPath $staging -Destination $package -Force
 } finally {

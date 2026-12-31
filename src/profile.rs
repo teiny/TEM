@@ -10,24 +10,27 @@ use std::{
     sync::OnceLock,
 };
 
-const PORTABLE_FOLDER: &str = "TEM-profile";
+pub(crate) const PROFILE_FOLDER: &str = ".tem";
 const LOCATOR_FILE: &str = "profile-directory.json";
 const LOCATOR_LIMIT: u64 = 256 * 1024;
 static OVERRIDE: OnceLock<LaunchOverride> = OnceLock::new();
 
 struct LaunchOverride {
     root: PathBuf,
-    from_command_line: bool,
+    source: LaunchSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchSource {
+    Portable,
+    CommandLine,
+    Saved,
 }
 
 pub(crate) fn init() -> Result<()> {
     let explicit = profile_arg(std::env::args_os().skip(1))?;
-    let from_command_line = explicit.is_some();
-    if let Some(root) = select_root(explicit, locator().as_deref(), std::env::current_exe)? {
-        let _ = OVERRIDE.set(LaunchOverride {
-            root,
-            from_command_line,
-        });
+    if let Some(selection) = select_root(explicit, locator().as_deref(), std::env::current_exe)? {
+        let _ = OVERRIDE.set(selection);
     }
     Ok(())
 }
@@ -38,13 +41,20 @@ pub(crate) fn root() -> Result<PathBuf> {
     }
     Ok(dirs::data_local_dir()
         .context("No local data directory")?
-        .join("TEM"))
+        .join("TEM")
+        .join(PROFILE_FOLDER))
 }
 
 pub(crate) fn command_line_override() -> bool {
     OVERRIDE
         .get()
-        .is_some_and(|launch| launch.from_command_line)
+        .is_some_and(|launch| launch.source == LaunchSource::CommandLine)
+}
+
+pub(crate) fn portable_override() -> bool {
+    OVERRIDE
+        .get()
+        .is_some_and(|launch| launch.source == LaunchSource::Portable)
 }
 
 // Keep the launcher preference outside the profile so its location does not
@@ -58,13 +68,20 @@ fn locator() -> Option<PathBuf> {
 }
 
 pub(crate) fn saved_directory() -> Result<Option<PathBuf>> {
+    if portable_override() {
+        return Ok(None);
+    }
     read_saved_directory(locator().as_deref())
 }
 
-pub(crate) fn set_saved_directory(directory: Option<&Path>) -> Result<Option<PathBuf>> {
+pub(crate) fn set_saved_directory(parent: Option<&Path>) -> Result<Option<PathBuf>> {
+    ensure!(
+        !portable_override(),
+        "Portable TEM uses the .tem directory beside its executable"
+    );
     let file = locator().context("Cannot locate launcher settings")?;
-    let directory = directory
-        .map(|path| prepare_root(path, false))
+    let directory = parent
+        .map(|parent| prepare_root(&profile_in(parent, false)?, true))
         .transpose()?;
     write_locator(&file, directory.as_deref())?;
     Ok(directory)
@@ -101,7 +118,7 @@ fn read_locator(file: &Path) -> Result<Option<PathBuf>> {
         directory.is_absolute(),
         "Expected an absolute profile directory"
     );
-    Ok(Some(directory))
+    Ok(has_profile_name(&directory).then_some(directory))
 }
 
 fn write_locator(file: &Path, directory: Option<&Path>) -> Result<()> {
@@ -126,22 +143,20 @@ fn select_root(
     explicit: Option<PathBuf>,
     locator: Option<&Path>,
     executable: impl FnOnce() -> io::Result<PathBuf>,
-) -> Result<Option<PathBuf>> {
-    let (path, create) = if let Some(path) = explicit {
-        (
-            std::path::absolute(path).context("Cannot resolve the profile path")?,
-            true,
-        )
-    } else if let Some(path) = read_saved_directory(locator)? {
-        (path, false)
-    } else if let Some(path) = adjacent_profile(&executable().context("Cannot locate TEM")?)? {
-        (path, false)
-    } else {
-        return Ok(None);
-    };
-    prepare_root(&path, create)
+) -> Result<Option<LaunchOverride>> {
+    let (path, source) =
+        if let Some(path) = adjacent_profile(&executable().context("Cannot locate TEM")?)? {
+            (path, LaunchSource::Portable)
+        } else if let Some(parent) = explicit {
+            (profile_in(&parent, true)?, LaunchSource::CommandLine)
+        } else if let Some(path) = read_saved_directory(locator)? {
+            (path, LaunchSource::Saved)
+        } else {
+            return Ok(None);
+        };
+    prepare_root(&path, source == LaunchSource::CommandLine)
         .with_context(|| format!("Cannot use profile directory {}", path.display()))
-        .map(Some)
+        .map(|root| Some(LaunchOverride { root, source }))
 }
 
 fn profile_arg(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBuf>> {
@@ -157,19 +172,61 @@ fn profile_arg(args: impl IntoIterator<Item = OsString>) -> Result<Option<PathBu
     {
         return Ok(Some(PathBuf::from(path)));
     }
-    bail!("Usage: tem [--profile-dir <folder>]");
+    bail!("Usage: tem [--profile-dir <parent-folder>]");
 }
 
 fn adjacent_profile(executable: &Path) -> Result<Option<PathBuf>> {
     let path = executable
         .parent()
         .context("Cannot locate the TEM application folder")?
-        .join(PORTABLE_FOLDER);
+        .join(PROFILE_FOLDER);
     match fs::symlink_metadata(&path) {
-        Ok(_) => Ok(Some(path)),
+        Ok(metadata) => Ok(actual_directory(&metadata).then_some(path)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error)
             .with_context(|| format!("Cannot inspect profile directory {}", path.display())),
+    }
+}
+
+fn has_profile_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case(std::ffi::OsStr::new(PROFILE_FOLDER))
+        } else {
+            name == PROFILE_FOLDER
+        }
+    })
+}
+
+fn profile_in(parent: &Path, create_parent: bool) -> Result<PathBuf> {
+    let parent =
+        std::path::absolute(parent).context("Cannot resolve the profile parent directory")?;
+    let choose_parent = |path: &Path| {
+        ensure!(
+            !has_profile_name(path),
+            "Choose the folder one level above {PROFILE_FOLDER}"
+        );
+        Ok(())
+    };
+    choose_parent(&parent)?;
+    if create_parent {
+        create_directory(&parent)?;
+    }
+    let parent = fs::canonicalize(parent)?;
+    choose_parent(&parent)?;
+    ensure!(parent.is_dir(), "Expected a profile parent directory");
+    Ok(parent.join(PROFILE_FOLDER))
+}
+
+fn actual_directory(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.is_dir() && metadata.file_attributes() & 0x400 == 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.is_dir()
     }
 }
 
@@ -187,8 +244,11 @@ fn prepare_root(path: &Path, create: bool) -> Result<PathBuf> {
     if create {
         create_directory(path)?;
     }
+    ensure!(
+        actual_directory(&fs::symlink_metadata(path)?),
+        "Expected a profile directory"
+    );
     let root = fs::canonicalize(path)?;
-    ensure!(root.is_dir(), "Expected a directory");
     // Preferences and backup restore stage changes in this directory before renaming.
     tempfile::NamedTempFile::new_in(&root)?.close()?;
     Ok(root)
@@ -245,9 +305,9 @@ fn portable_profile_follows_the_application_folder() -> Result<()> {
     let executable = original.join("tem.exe");
     fs::create_dir(&original)?;
     assert_eq!(adjacent_profile(&executable)?, None);
-    let profile = original.join(PORTABLE_FOLDER);
+    let profile = original.join(PROFILE_FOLDER);
     fs::write(&profile, b"not a directory")?;
-    assert_eq!(adjacent_profile(&executable)?, Some(profile.clone()));
+    assert_eq!(adjacent_profile(&executable)?, None);
     assert!(prepare_root(&profile, false).is_err());
     fs::remove_file(&profile)?;
     let prepared = prepare_root(&profile, true)?;
@@ -255,12 +315,11 @@ fn portable_profile_follows_the_application_folder() -> Result<()> {
 
     let moved = temp.path().join("USB 便携版");
     fs::rename(original, &moved)?;
-    let selected = adjacent_profile(&moved.join("tem.exe"))?.context("Missing portable profile")?;
-    assert_eq!(selected, moved.join(PORTABLE_FOLDER));
-    assert_eq!(
-        fs::read(prepare_root(&selected, false)?.join("settings.json"))?,
-        b"{}"
-    );
+    let selected = select_root(None, None, || Ok(moved.join("tem.exe")))?
+        .context("Missing portable profile")?;
+    assert_eq!(selected.source, LaunchSource::Portable);
+    assert_eq!(selected.root, fs::canonicalize(moved.join(PROFILE_FOLDER))?);
+    assert_eq!(fs::read(selected.root.join("settings.json"))?, b"{}");
     Ok(())
 }
 
@@ -270,38 +329,74 @@ fn saved_directory_takes_effect_on_launch_and_reset_clears_only_selection() -> R
     let temp = tempfile::tempdir()?;
     let root = temp.path();
     let locator = root.join("launcher").join(LOCATOR_FILE);
-    let portable = root.join(PORTABLE_FOLDER);
-    let saved = root.join("选定目录 with spaces");
+    let portable = root.join(PROFILE_FOLDER);
+    let saved_parent = root.join("选定目录 with spaces");
     let explicit = root.join("explicit");
-    fs::create_dir(&portable)?;
-    fs::create_dir(&saved)?;
+    fs::create_dir(&saved_parent)?;
+    let saved = prepare_root(&profile_in(&saved_parent, false)?, true)?;
     fs::write(saved.join("settings.json"), b"{}")?;
-    let launch = |explicit| select_root(explicit, Some(&locator), || Ok(root.join("tem.exe")));
+    let launch = |explicit| {
+        select_root(explicit, Some(&locator), || Ok(root.join("tem.exe")))
+            .map(|selection| selection.map(|launch| (launch.root, launch.source)))
+    };
 
-    assert_eq!(launch(None)?, Some(fs::canonicalize(&portable)?));
+    assert_eq!(launch(None)?, None);
+    write_locator(&locator, Some(&saved_parent))?;
+    assert_eq!(read_saved_directory(Some(&locator))?, None);
+    assert_eq!(launch(None)?, None);
+    assert_eq!(fs::read(saved.join("settings.json"))?, b"{}");
     write_locator(&locator, Some(&saved))?;
     assert_eq!(read_saved_directory(Some(&locator))?, Some(saved.clone()));
-    assert_eq!(launch(None)?, Some(fs::canonicalize(&saved)?));
+    assert_eq!(launch(None)?, Some((saved.clone(), LaunchSource::Saved)));
     assert_eq!(
         launch(Some(explicit.clone()))?,
-        Some(fs::canonicalize(&explicit)?)
+        Some((
+            fs::canonicalize(explicit.join(PROFILE_FOLDER))?,
+            LaunchSource::CommandLine,
+        ))
     );
 
-    let missing = root.join("unavailable");
+    let missing = root.join("unavailable").join(PROFILE_FOLDER);
     write_locator(&locator, Some(&missing))?;
     assert!(launch(None).is_err());
     assert!(!missing.exists());
     fs::write(&locator, b"\"relative\"")?;
     assert!(launch(None).is_err());
+    assert!(launch(Some(explicit.clone())).is_ok());
+
+    fs::create_dir(&portable)?;
+    let ignored = root.join("ignored in portable mode");
     assert_eq!(
-        launch(Some(explicit.clone()))?,
-        Some(fs::canonicalize(&explicit)?)
+        launch(Some(ignored.clone()))?,
+        Some((fs::canonicalize(&portable)?, LaunchSource::Portable))
     );
+    assert!(!ignored.exists());
+    write_locator(&locator, Some(&saved))?;
+    assert_eq!(
+        launch(None)?,
+        Some((fs::canonicalize(&portable)?, LaunchSource::Portable))
+    );
+    fs::remove_dir(&portable)?;
 
     write_locator(&locator, None)?;
-    assert_eq!(launch(None)?, Some(fs::canonicalize(&portable)?));
+    assert_eq!(launch(None)?, None);
     assert_eq!(fs::read(saved.join("settings.json"))?, b"{}");
-    assert!(!portable.join("settings.json").exists());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn profile_selection_creates_child_and_rejects_picking_child_itself() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let parent = temp.path().join("父目录");
+    assert!(profile_in(&parent, false).is_err());
+    assert!(!parent.exists());
+    let child = profile_in(&parent, true)?;
+    assert_eq!(child, fs::canonicalize(parent)?.join(PROFILE_FOLDER));
+    assert!(profile_in(&child, true).is_err());
+    prepare_root(&child, true)?;
+    assert!(profile_in(&child, false).is_err());
+    assert!(!child.join(PROFILE_FOLDER).exists());
     Ok(())
 }
 

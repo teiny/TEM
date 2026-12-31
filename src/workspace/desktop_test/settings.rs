@@ -41,9 +41,8 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
         })
         .unwrap();
     press(handle, cx, "ctrl-,").await;
-    let selected = dir.path().join("另一份配置");
-    std::fs::create_dir(&selected).unwrap();
-    std::fs::write(selected.join("settings.json"), b"{}").unwrap();
+    let parent = dir.path().join("另一份配置");
+    std::fs::create_dir(&parent).unwrap();
     handle
         .update(cx, |ws, w, cx| {
             let Page::Settings(page) = &ws.tabs[ws.active].current().read(cx).page else {
@@ -52,15 +51,11 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
             page.clone().update(cx, |page, cx| {
                 let query = "Profile Directory";
                 page.replace_text_in_range(None, query, w, cx);
-                page.exercise_profile_directory(&selected, cx);
+                page.exercise_profile_directory(&parent, cx);
                 page.replace_text_in_range(Some(0..query.len()), "", w, cx);
             });
         })
         .unwrap();
-    assert_eq!(
-        std::fs::read(selected.join("settings.json")).unwrap(),
-        b"{}"
-    );
     let local = point(px(100.), px(249.));
     splits::pointer(handle, cx, local, local);
     let cmd = point(px(507.), px(245.));

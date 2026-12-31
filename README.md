@@ -15,6 +15,19 @@ TEM is an open-source desktop terminal built with Rust and [GPUI](https://gpui.r
 Run commands on a remote host over SSH and transfer files over SFTP in the
 same window. You can keep typing in the shell while files transfer.
 
+## Quick setup for portable mode
+
+Close TEM, create a folder named `.tem` next to `tem.exe`, then open `tem.exe` again.
+
+```text
+TEM/
+├── tem.exe
+└── .tem/
+```
+
+TEM detects the folder at startup and uses it as the profile. Move `tem.exe` and
+`.tem` together to take your configuration with you.
+
 ## Features
 
 | Feature | What you can do in TEM 1.1 |
@@ -30,7 +43,7 @@ same window. You can keep typing in the shell while files transfer.
 | File explorer | Browse local and remote folders in one sidebar. Select highlighted rows and right-click to act on the selection. Double-click remote files to download, preview or edit them. |
 | SFTP transfers | Drag and drop to upload, or transfer files and folders in batches, including nested and empty folders. Track progress by relative path, resolve conflicts, verify results and retry individual files. |
 | Settings | Search 43 settings in English or Chinese. Terminal colors follow the interface theme by default, or you can choose a fixed scheme. Adjust fonts, paste protection, SSH keepalives and vault locking. |
-| Portable profiles | Set the profile directory in Settings or keep the profile next to the portable executable so they can move together. |
+| Portable profiles | TEM automatically uses `.tem` beside the executable. In standard mode, choose a parent folder for `.tem` in Settings. |
 
 ## Windows downloads
 
@@ -39,12 +52,12 @@ TEM 1.1.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. B
 | Download | How to use it |
 | --- | --- |
 | [Windows installer (.msi)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-x64.msi) | Install for the current user, then open **TEM** from Start. Uninstall from **Settings → Apps → Installed apps**. |
-| [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-windows-x64-portable.zip) | Extract the ZIP and open `tem.exe` in the extracted folder. No installation is needed. |
+| [Windows portable (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-windows-x64-portable.zip) | Extract the ZIP, keeping the included `.tem` folder next to `tem.exe`, and open `tem.exe`. |
 | [Source archive (.zip)](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-source.zip) | Extract the source if you want to build TEM locally. |
 | [SHA-256 checksums](https://github.com/teiny/TEM/releases/download/v1.1.0/SHA256SUMS.txt) | Compare the download with the listed hash using `Get-FileHash -Algorithm SHA256 <file>`. |
 
 The Windows binaries are unsigned. Verify the source and SHA-256 before running them.
-TEM normally uses `%LOCALAPPDATA%\TEM` for bookmarks, the credential vault, trusted host keys and settings. To use a different folder, see [Choose a profile directory](#choose-a-profile-directory).
+TEM normally uses `%LOCALAPPDATA%\TEM\.tem` for bookmarks, the credential vault, trusted host keys and settings. To use a different folder, see [Choose a profile directory](#choose-a-profile-directory).
 
 macOS and Linux release packages are planned for future versions. They currently have development builds and tests in CI.
 
@@ -92,26 +105,23 @@ local shell exits, the last screen stays visible until you close its pane.
 ### Choose a profile directory
 
 Open **Settings → General → Profile Directory** to see which folder TEM is
-using. Click **Choose Folder…**, select a directory and restart TEM to use it.
-TEM loads any existing settings in the selected folder. The previous profile
-remains in its original folder. Choose **Use Automatic** to clear the selection
-for the next launch.
+using. When TEM detects `.tem` next to the executable, this setting shows the
+fixed portable profile path.
 
-For a profile that moves with the portable executable, use automatic selection
-and create a folder named `TEM-profile` beside the executable. Close TEM before
-moving the program and folder together. You can also start TEM with
-`--profile-dir <folder>`, for example `./tem.exe --profile-dir "D:\TEM Data"`
-in PowerShell or `cargo run --locked -- --profile-dir ./tem-data` from source.
-TEM creates the specified directory if needed and resolves relative paths from
-the launch working directory.
+In standard mode, click **Choose Parent Folder…** and select the folder that will
+contain `.tem`. For example, choose `D:\TEM Data` to use `D:\TEM Data\.tem`.
+TEM creates the `.tem` folder if needed and uses it after restart. **Use
+Automatic** clears the saved directory choice.
 
-TEM checks the command-line flag first, then the saved directory choice for the
-current user, then the adjacent `TEM-profile` directory, then the platform's
-default data directory (`%LOCALAPPDATA%\TEM` on Windows).
+Without a portable profile beside the executable, TEM checks
+`--profile-dir <parent-folder>` first, then the saved selection, then the
+platform default. For example, run `./tem.exe --profile-dir "D:\TEM Data"` in
+PowerShell. Relative arguments are resolved from the launch working directory.
+The Windows default is `%LOCALAPPDATA%\TEM\.tem`.
 The selected directory holds settings, saved layouts, bookmarks, trusted host
-keys and the credential vault. To use an existing profile in a different
-directory, close TEM before moving it. After relocating, reselect any private
-keys, custom shell or working directory whose absolute path has changed.
+keys and the credential vault. Existing configuration files stay where they
+were. After relocating a profile, reselect any private keys, custom shell or
+working directory whose absolute path has changed.
 
 ## Settings
 
@@ -122,7 +132,7 @@ line marks each modified setting. Changes save automatically to `settings.json`.
 Reset one setting, a category or all settings. Press `Esc` to close the Settings tab.
 
 - **Display Language** — System is the default. TEM uses Simplified Chinese for Chinese locales and English otherwise. Choose a language in **Settings → General → Display Language**.
-- **Profile Directory** — View the active profile and choose which directory TEM opens on the next launch.
+- **Profile Directory** — View the active `.tem` path. In standard mode, choose its parent folder for the next launch.
 - **On Startup** — By default, TEM opens the Welcome page without starting a shell. You can start with a local terminal alone or with the bookmarks panel beside it.
 - **Restore Previous Session** — Off by default. Enable this to save the layout of up to 32 terminal tabs and 64 panes in total on normal exit. The saved layout takes precedence at startup. When a pane gains focus, TEM tries to reconnect only if its bookmark is unchanged. Host verification and authentication still apply. TEM leaves out one-off SSH connections, commands, output and transfers.
 - **Default Local Shell** — Windows offers Windows PowerShell (default), PowerShell 7 if installed, and CMD. macOS and Linux use the system shell by default. On any platform, choose a custom executable without arguments.

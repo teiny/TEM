@@ -8,7 +8,7 @@ TEM 1.1.0 makes SSH connections easier to start, updates file selection and lets
 
 - **SSH address bar** — Search open tabs and saved bookmarks or type an SSH address. The hover hint shows an address example, and the input colors follow the interface theme. TEM opens a new tab once the remote shell is ready. A failed or canceled connection keeps you in the current tab.
 - **File explorer** — Selection is shown with highlighted rows. Use the right-click menu to act on the selected local or remote items.
-- **Profile directory** — Choose a folder under **Settings → General → Profile Directory** and restart TEM to use it. Use automatic selection with a `TEM-profile` folder beside `tem.exe` to move the profile with the portable app. The `--profile-dir` launch option can also specify a directory.
+- **Profile directory** — TEM uses `.tem` beside `tem.exe` automatically in portable mode. In standard mode, choose a parent folder under **Settings → General → Profile Directory** or pass it with `--profile-dir`. TEM stores the profile in its `.tem` subfolder.
 - **Display language** — Change the interface language under **Settings → General → Display Language**.
 
 ### Windows downloads
@@ -18,7 +18,7 @@ Both packages support Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11
 | Asset | Use |
 | --- | --- |
 | `TEM-1.1.0-x64.msi` | Install for the current user and launch from Start. |
-| `TEM-1.1.0-windows-x64-portable.zip` | Extract the ZIP and open `tem.exe` without installing. |
+| `TEM-1.1.0-windows-x64-portable.zip` | Extract the ZIP and open `tem.exe` with the included `.tem` folder beside it. |
 | `TEM-1.1.0-source.zip` | Browse or build the source for this release. |
 | `SHA256SUMS.txt` | Check the downloaded files against their SHA-256 hashes. The Windows binaries are unsigned. |
 
@@ -30,7 +30,7 @@ TEM 1.1.0 简化了 SSH 连接入口和文件选取操作，并支持配置随�
 
 - **SSH 地址栏** — 可搜索已打开的标签和书签，也可直接输入 SSH 地址。鼠标悬停提示包含地址示例，输入文字颜色跟随界面主题。远程 Shell 就绪后才打开新标签，连接失败或取消时会留在当前标签。
 - **资源管理器** — 选中行以背景色标示。通过右键菜单可以操作选中的本地或远程项目。
-- **配置目录** — 在 **设置 → 通用 → 配置目录** 选择文件夹，重启后生效。使用自动选择时，可在 `tem.exe` 旁创建 `TEM-profile` 文件夹，让配置随便携版一起移动。也可通过启动参数 `--profile-dir` 指定目录。
+- **配置目录** — TEM 自动使用 `tem.exe` 旁的 `.tem` 作为固定的便携配置目录。普通模式下，可在 **设置 → 通用 → 配置目录** 或通过启动参数 `--profile-dir` 指定上级目录，TEM 会使用其中的 `.tem`。
 - **界面语言** — 在 **设置 → 通用 → 界面语言** 切换。
 
 ### Windows 下载
@@ -40,7 +40,7 @@ TEM 1.1.0 简化了 SSH 连接入口和文件选取操作，并支持配置随�
 | 发布文件 | 用途 |
 | --- | --- |
 | `TEM-1.1.0-x64.msi` | 为当前用户安装，从开始菜单启动。 |
-| `TEM-1.1.0-windows-x64-portable.zip` | 解压后直接打开 `tem.exe`。 |
+| `TEM-1.1.0-windows-x64-portable.zip` | 解压后保留随包的 `.tem` 文件夹，直接打开 `tem.exe`。 |
 | `TEM-1.1.0-source.zip` | 查看或构建本版本的源码。 |
 | `SHA256SUMS.txt` | 用 SHA-256 清单核对下载文件。Windows 程序尚未签名。 |
 

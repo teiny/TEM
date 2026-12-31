@@ -123,9 +123,13 @@ impl Item {
                 "立即切换 TEM 的界面语言。",
                 "Change the interface language immediately.",
             ),
+            Self::ProfileDirectory if crate::profile::portable_override() => (
+                "便携模式固定使用程序旁的 .tem 文件夹。",
+                "Portable mode uses the .tem folder next to the application.",
+            ),
             Self::ProfileDirectory => (
-                "选择下次启动时使用的配置目录。现有文件留在原目录。",
-                "Choose the profile directory for the next launch. Existing files stay in their original folders.",
+                "选择上级目录后，TEM 会在下次启动时使用其中的 .tem 文件夹。",
+                "Choose a parent folder. TEM will use its .tem folder on the next launch.",
             ),
             Self::Startup => (
                 "选择下次启动 TEM 时显示的内容。",
@@ -240,7 +244,11 @@ impl SettingsPage {
             scroll: ScrollHandle::new(),
             confirm_reset: None,
             error: None,
-            saved_profile: crate::profile::saved_directory(),
+            saved_profile: if crate::profile::portable_override() {
+                Ok(None)
+            } else {
+                crate::profile::saved_directory()
+            },
         };
         page.focus(window, cx);
         page
@@ -263,7 +271,8 @@ impl SettingsPage {
 
     fn item_modified(&self, item: Item, settings: &Settings) -> bool {
         if item == Item::ProfileDirectory {
-            self.saved_profile.as_ref().is_ok_and(Option::is_some)
+            !crate::profile::portable_override()
+                && self.saved_profile.as_ref().is_ok_and(Option::is_some)
         } else {
             item.modified(settings)
         }
