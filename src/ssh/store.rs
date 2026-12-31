@@ -62,7 +62,7 @@ impl HostStore {
         Ok(Some(key))
     }
 
-    fn profile_guard(&self, writing: bool) -> Result<Option<fs::File>> {
+    fn profile_guard(&self, writing: bool) -> Result<Option<crate::profile::ProfileLock>> {
         let Some(root) = self
             .dir
             .parent()
