@@ -8,7 +8,7 @@ TEM 1.1.0 makes SSH connections easier to start, updates file selection and lets
 
 - **SSH address bar** — Search open tabs and saved bookmarks or type an SSH address. The hover hint shows an address example, and the input colors follow the interface theme. TEM opens a new tab once the remote shell is ready. A failed or canceled connection keeps you in the current tab.
 - **File explorer** — Selection is shown with highlighted rows. Use the right-click menu to act on the selected local or remote items.
-- **Profile directory** — TEM uses `.tem` beside `tem.exe` automatically in portable mode. In standard mode, choose a parent folder under **Settings → General → Profile Directory** or pass it with `--profile-dir`. TEM stores the profile in its `.tem` subfolder.
+- **Profile directory** — TEM uses `.tem` beside `tem.exe` automatically in portable mode. In standard mode, choose a parent folder under **Settings → General → Profile Directory** or pass it with `--profile-dir`. TEM stores the profile in its `.tem` subfolder. The Windows default is `%LOCALAPPDATA%\TEM\.tem`. Settings and files from previous locations stay in their original folders.
 - **Display language** — Change the interface language under **Settings → General → Display Language**.
 
 ### Windows downloads
@@ -30,7 +30,7 @@ TEM 1.1.0 简化了 SSH 连接入口和文件选取操作，并支持配置随�
 
 - **SSH 地址栏** — 可搜索已打开的标签和书签，也可直接输入 SSH 地址。鼠标悬停提示包含地址示例，输入文字颜色跟随界面主题。远程 Shell 就绪后才打开新标签，连接失败或取消时会留在当前标签。
 - **资源管理器** — 选中行以背景色标示。通过右键菜单可以操作选中的本地或远程项目。
-- **配置目录** — TEM 自动使用 `tem.exe` 旁的 `.tem` 作为固定的便携配置目录。普通模式下，可在 **设置 → 通用 → 配置目录** 或通过启动参数 `--profile-dir` 指定上级目录，TEM 会使用其中的 `.tem`。
+- **配置目录** — TEM 自动使用 `tem.exe` 旁的 `.tem` 作为固定的便携配置目录。普通模式下，可在 **设置 → 通用 → 配置目录** 或通过启动参数 `--profile-dir` 指定上级目录，TEM 会使用其中的 `.tem`。Windows 默认目录为 `%LOCALAPPDATA%\TEM\.tem`，旧位置中的设置和文件留在原处。
 - **界面语言** — 在 **设置 → 通用 → 界面语言** 切换。
 
 ### Windows 下载

@@ -217,13 +217,14 @@ as the jump login succeeds. Check each new host's fingerprint before choosing
 **Trust and Save**. A changed host key blocks the connection. If a password
 or passphrase is missing, enter it when prompted. You can retry a failed login manually.
 
-TEM stores bookmarks in `TEM/bookmarks.json` under the local application data
+TEM stores bookmarks in `bookmarks.json` inside the active `.tem` profile
 directory. Deleting a bookmark leaves the trusted host key in place.
 
 ### Remember login credentials
 
 Saving is off by default. Choose **Vault** in the sidebar to create or unlock
-`TEM/credentials.temvault` with a master password of at least 12 characters.
+`credentials.temvault` in the active profile with a master password of at least
+12 characters.
 When connecting from a bookmark, choose **Save to Vault** to store a password
 or key passphrase after successful authentication. Keep the vault unlocked
 to use the matching credential automatically the next time you open the bookmark.
