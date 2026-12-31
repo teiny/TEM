@@ -13,7 +13,7 @@ impl BookmarkDialog {
         self.book
             .as_ref()
             .map(|book| book.directory().to_owned())
-            .or_else(|| dirs::data_local_dir().map(|dir| dir.join("TEM")))
+            .or_else(|| crate::profile::root().ok())
     }
 
     pub(in crate::bookmarks) fn observe_restores(cx: &mut Context<Self>) {

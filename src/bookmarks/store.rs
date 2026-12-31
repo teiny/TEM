@@ -190,8 +190,7 @@ impl Book {
         Self::open(self.file.clone())
     }
     pub fn local() -> Result<Self> {
-        let data = dirs::data_local_dir().context("No local application data directory")?;
-        Self::open(data.join("TEM").join("bookmarks.json"))
+        Self::open(crate::profile::root()?.join("bookmarks.json"))
     }
 
     pub fn open(file: PathBuf) -> Result<Self> {
@@ -241,6 +240,15 @@ impl Book {
     }
 
     pub fn search(&self, query: &str) -> Vec<usize> {
+        self.search_with(query, true, |item| item.name.clone())
+    }
+
+    pub(crate) fn search_with(
+        &self,
+        query: &str,
+        include_address: bool,
+        display_name: impl Fn(&Bookmark) -> String,
+    ) -> Vec<usize> {
         let query = query.to_lowercase();
         let terms: Vec<_> = query.split_whitespace().collect();
         if terms.is_empty() {
@@ -250,8 +258,16 @@ impl Book {
             .iter()
             .enumerate()
             .filter(|(_, item)| {
-                let fields = [&item.name, &item.group, &item.address, &item.username]
-                    .map(|field| field.to_lowercase());
+                let fields = [
+                    display_name(item).to_lowercase(),
+                    item.group.to_lowercase(),
+                    item.username.to_lowercase(),
+                    if include_address {
+                        item.address.to_lowercase()
+                    } else {
+                        String::new()
+                    },
+                ];
                 terms
                     .iter()
                     .all(|&term| fields.iter().any(|field| field.contains(term)))

@@ -263,6 +263,18 @@ impl Scheme {
 }
 
 #[test]
+fn address_text_uses_the_application_foreground_in_both_themes() {
+    let previous = LIGHT.replace(false);
+    let dark = rgb(crate::frame::FOREGROUND);
+    LIGHT.set(true);
+    let light = rgb(crate::frame::FOREGROUND);
+    LIGHT.set(previous);
+
+    assert_eq!(dark, gpui::rgb(0xcccccc));
+    assert_eq!(light, gpui::rgb(0x303136));
+}
+
+#[test]
 fn automatic_palette_tracks_all_terminal_colors_and_respects_fixed_schemes() {
     let previous = LIGHT.replace(false);
     let dark = Scheme::Auto.palette();

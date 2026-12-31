@@ -1,5 +1,9 @@
 use super::*;
-use crate::ssh::{Credentials, Login, LoginAttempt};
+use crate::{
+    explorer::Layout,
+    remote::ShellConnection,
+    ssh::{Credentials, Login, LoginAttempt, ShellEnd},
+};
 use gpui::{MouseButton, PathPromptOptions};
 use std::path::PathBuf;
 use zeroize::Zeroizing;
@@ -21,6 +25,7 @@ pub(crate) struct JumpInfo {
     pub key_path: Option<PathBuf>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LoginTarget {
     pub bookmarked: bool,
     pub bookmark_name: String,
@@ -79,6 +84,11 @@ fn byte_offset(text: &str, mut units: usize) -> Option<usize> {
 }
 
 impl LoginForm {
+    #[cfg(all(test, windows))]
+    pub(super) fn error_for_test(&self) -> Option<&'static str> {
+        self.error
+    }
+
     pub(super) fn reconnect(target: &LoginTarget) -> Self {
         Self::prefilled(target.username.clone(), target.key_path.clone())
     }
@@ -399,13 +409,11 @@ impl HostDialog {
                 .recv()
                 .await
                 .unwrap_or(Err(Failure::Connection));
-            let _ = view.update_in(cx, |this, window, cx| {
+            let connection = view.update_in(cx, |this, window, cx| {
                 if !matches!(this.state, State::Authenticating) {
-                    return;
+                    return None;
                 }
-                let Some(parent) = this.parent.upgrade() else {
-                    return;
-                };
+                let parent = this.parent.upgrade()?;
                 if status.is_ok()
                     && let Some(save) = save
                 {
@@ -434,34 +442,120 @@ impl HostDialog {
                             this.address = destination;
                             this.selection = this.address.len()..this.address.len();
                             this.login = form;
-                            this.state = if same_hop { State::Login } else { State::Input };
-                            if this.bookmarked && !this.reconnect {
-                                this.start(cx);
+                            if same_hop {
+                                this.state = State::Login;
+                            } else {
+                                this.probe(false, cx);
                             }
                             window.notify_text_input_changed(&this.focus);
                         }
                         Err(error) => this.login_failed(error),
                     }
                     cx.notify();
-                    return;
+                    return None;
                 }
-                let grid = parent.read(cx).pane_grid(window, cx);
+                let grid = match this.placement {
+                    ShellPlacement::Pane => parent.read(cx).pane_grid(window, cx),
+                    ShellPlacement::Tab { show_bookmarks } => {
+                        Layout::new(
+                            window.viewport_size(),
+                            show_bookmarks && Layout::can_dock(window.viewport_size().width),
+                            crate::frame::height(window),
+                        )
+                        .grid
+                    }
+                };
                 match status.and_then(|()| attempt.open_shell(grid.cols, grid.rows)) {
                     Ok((shell, events)) => {
-                        let _ = this.parent.update(cx, |tem, cx| {
-                            tem.host_dialog = None;
-                            tem.attach_shell(target, grid, shell, events, cx);
-                            window.focus(&tem.focus, cx);
-                        });
-                        // The shell worker now owns the only necessary jump handle.
-                        this.route = Route::Direct;
+                        this.state = State::OpeningShell;
+                        cx.notify();
+                        Some(ShellConnection::new(target, grid, shell, events))
                     }
-                    Err(error) => this.login_failed(error),
+                    Err(error) => {
+                        this.login_failed(error);
+                        cx.notify();
+                        None
+                    }
+                }
+            });
+            let Ok(Some(mut connection)) = connection else {
+                return;
+            };
+            let ready = connection.wait_ready().await;
+            let _ = view.update_in(cx, |this, window, cx| {
+                if !matches!(this.state, State::OpeningShell) {
+                    return;
+                }
+                match ready {
+                    Ok(()) => this.show_connected_shell(connection, window, cx),
+                    Err(ShellEnd::PtyDenied) => {
+                        this.shell_failed(tr(
+                            "服务器拒绝分配终端。",
+                            "Server refused to allocate a terminal.",
+                        ));
+                    }
+                    Err(ShellEnd::ShellDenied) => {
+                        this.shell_failed(tr(
+                            "服务器拒绝启动 Shell。",
+                            "Server refused to open a shell.",
+                        ));
+                    }
+                    Err(ShellEnd::Timeout) => {
+                        this.shell_failed(tr(
+                            "打开远程终端超时。",
+                            "Timed out opening the remote terminal.",
+                        ));
+                    }
+                    _ => this.login_failed(Failure::Connection),
                 }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn show_connected_shell(
+        &mut self,
+        connection: ShellConnection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(parent) = self.parent.upgrade() else {
+            return;
+        };
+        // The shell worker owns the jump handle after opening its session.
+        self.route = Route::Direct;
+        match self.placement {
+            ShellPlacement::Pane => parent.update(cx, |tem, cx| {
+                tem.host_dialog = None;
+                tem.attach_shell(connection, true, cx);
+                window.focus(&tem.focus, cx);
+            }),
+            ShellPlacement::Tab { show_bookmarks } => {
+                let workspace = parent.read(cx).workspace.clone();
+                parent.update(cx, |tem, cx| {
+                    tem.host_dialog = None;
+                    window.focus(&tem.focus, cx);
+                    cx.notify();
+                });
+                if let Some(workspace) = workspace {
+                    let _ = workspace.update(cx, |ws, cx| {
+                        ws.show_connected_tab(
+                            parent.entity_id(),
+                            connection,
+                            show_bookmarks,
+                            window,
+                            cx,
+                        );
+                    });
+                }
+            }
+        }
+    }
+
+    fn shell_failed(&mut self, message: &'static str) {
+        self.login.error = Some(message);
+        self.state = State::Login;
     }
 
     fn login_failed(&mut self, failure: Failure) {

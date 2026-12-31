@@ -276,7 +276,13 @@ impl Tem {
             && stroke.modifiers.shift
             && stroke.key.eq_ignore_ascii_case("h")
         {
-            self.open_host_dialog(window, cx);
+            if !event.is_held {
+                if self.remote.as_ref().is_some_and(|remote| remote.ended()) {
+                    self.reconnect_ssh(window, cx);
+                } else {
+                    self.focus_ssh_address(window, cx);
+                }
+            }
             cx.stop_propagation();
             return;
         }

@@ -11,7 +11,7 @@ mod view;
 
 use std::{collections::BTreeSet, fs, io, path::PathBuf, rc::Rc};
 
-use gpui::{Context, PathPromptOptions, Task, Window};
+use gpui::{Context, PathPromptOptions, Pixels, Point, Task, Window};
 
 use crate::{
     Tem,
@@ -298,6 +298,7 @@ pub(super) struct Pane {
     skipped: usize,
     selected: Rc<BTreeSet<usize>>,
     anchor: Option<usize>,
+    menu: Option<Point<Pixels>>,
     folded: bool,
     error: Option<DirectoryMessage>,
     // Dropping the pane cancels the callback and its SFTP receiver on disconnect.
@@ -329,6 +330,13 @@ impl Pane {
             self.anchor = Some(index);
         }
     }
+
+    fn select_for_menu(&mut self, index: usize) -> bool {
+        if !self.selected.contains(&index) {
+            self.select(index, false, false);
+        }
+        self.selected.contains(&index)
+    }
 }
 
 impl Tem {
@@ -337,6 +345,15 @@ impl Tem {
             Side::Local => Some(&mut self.local_files),
             Side::Remote => self.remote.as_mut().map(|remote| &mut remote.files),
         }
+    }
+
+    pub(crate) fn close_file_menu(&mut self) -> bool {
+        let local = self.local_files.menu.take().is_some();
+        let remote = self
+            .remote
+            .as_mut()
+            .is_some_and(|remote| remote.files.menu.take().is_some());
+        local || remote
     }
 
     fn browse(&mut self, path: Location, cx: &mut Context<Self>) {
@@ -430,6 +447,7 @@ impl Tem {
     }
 
     pub(crate) fn files_activated(&mut self, cx: &mut Context<Self>) {
+        self.close_file_menu();
         self.reopen_files(Side::Local, cx);
         self.remote_ready(cx);
     }
@@ -474,6 +492,7 @@ impl Tem {
         if self.files_open {
             self.files_activated(cx);
         } else {
+            self.close_file_menu();
             self.local_files.pending = None;
             if let Some(remote) = &mut self.remote {
                 remote.files.pending = None;

@@ -212,7 +212,15 @@ impl BookmarkDialog {
                     workspace.update(cx, |ws, cx| ws.open_bookmark(item, mode, window, cx));
                 } else {
                     self.close(window, cx);
-                    parent.update(cx, |tem, cx| tem.connect_bookmark(item, mode, window, cx));
+                    parent.update(cx, |tem, cx| {
+                        tem.connect_bookmark(
+                            item,
+                            mode,
+                            crate::host_dialog::ShellPlacement::Pane,
+                            window,
+                            cx,
+                        )
+                    });
                 }
             }
         }

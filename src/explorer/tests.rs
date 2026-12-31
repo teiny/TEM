@@ -106,6 +106,31 @@ fn selection_includes_folders_and_files_but_skips_links_and_special_entries() {
     assert_eq!(*pane.selected, BTreeSet::from([2]));
 }
 
+#[test]
+fn right_click_preserves_a_selected_group_and_targets_an_unselected_row() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("目录")).unwrap();
+    fs::write(root.path().join("a"), b"").unwrap();
+    fs::write(root.path().join("b"), b"").unwrap();
+    let mut pane = Pane {
+        entries: local_directory(root.path().to_owned())
+            .unwrap()
+            .entries
+            .into(),
+        ..Default::default()
+    };
+    pane.select(0, false, false);
+    pane.select(1, true, false);
+    assert!(pane.select_for_menu(0));
+    assert_eq!(*pane.selected, BTreeSet::from([0, 1]));
+    assert_eq!(pane.anchor, Some(1));
+    assert!(pane.select_for_menu(2));
+    assert_eq!(*pane.selected, BTreeSet::from([2]));
+    assert_eq!(pane.anchor, Some(2));
+    assert!(!pane.select_for_menu(3));
+    assert_eq!(*pane.selected, BTreeSet::from([2]));
+}
+
 #[cfg(unix)]
 #[test]
 fn links_sockets_and_unsafe_folder_names_are_not_selectable() {

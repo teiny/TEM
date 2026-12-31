@@ -19,7 +19,13 @@ async fn attach(handle: Handle, cx: &mut AsyncApp, index: usize) -> async_channe
                 assert!(tem.focus.is_focused(window));
                 // The fixture opens an 80x25 PTY. The next render must resize it.
                 let initial = GridSize { cols: 80, rows: 25 };
-                tem.attach_shell(host.target, initial, host.shell, host.events, cx);
+                let connection = crate::remote::ShellConnection::new(
+                    host.target,
+                    initial,
+                    host.shell,
+                    host.events,
+                );
+                tem.attach_shell(connection, false, cx);
             });
         })
         .unwrap();

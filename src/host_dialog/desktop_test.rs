@@ -7,29 +7,47 @@ use gpui::{AnyWindowHandle, AsyncApp, Keystroke, WindowHandle};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
+pub(crate) fn connection_error(tem: &Tem, cx: &gpui::App) -> Option<&'static str> {
+    let dialog = tem.host_dialog.as_ref()?.read(cx);
+    dialog.login.error_for_test()
+}
+
+fn dispatch(handle: WindowHandle<Tem>, cx: &mut AsyncApp, key: &'static str) {
+    AnyWindowHandle::from(handle)
+        .update(cx, |_, window, cx| {
+            window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+        })
+        .unwrap();
+}
+
+async fn enter_address(handle: WindowHandle<Tem>, cx: &mut AsyncApp, address: &str) {
+    dispatch(handle, cx, "ctrl-shift-h");
+    cx.background_executor()
+        .timer(Duration::from_millis(100))
+        .await;
+    handle
+        .update(cx, |tem, window, cx| {
+            assert!(tem.host_dialog.is_none() && !tem.focus.is_focused(window));
+            tem.address_bar.update(cx, |bar, cx| {
+                bar.replace_text_in_range(None, address, window, cx);
+            });
+        })
+        .unwrap();
+}
+
 pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
-    let press = |cx: &mut AsyncApp, key: &'static str| {
-        AnyWindowHandle::from(handle)
-            .update(cx, |_, window, cx| {
-                window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-            })
-            .unwrap();
-    };
+    let press = |cx: &mut AsyncApp, key: &'static str| dispatch(handle, cx, key);
     let executor = cx.background_executor().clone();
     let frame = || executor.timer(Duration::from_millis(100));
     frame().await;
-    press(cx, "ctrl-shift-h");
+    enter_address(handle, cx, "ssh://example.test/path").await;
     frame().await;
-    let dialog = handle
-        .update(cx, |tem, window, cx| {
-            let dialog = tem.host_dialog.clone().expect("SSH shortcut");
-            assert!(dialog.read(cx).focus.is_focused(window));
-            dialog
-        })
+    press(cx, "enter");
+    handle
+        .update(cx, |tem, _, _| assert!(tem.host_dialog.is_none()))
         .unwrap();
-    for c in "example.test".split("").filter(|c| !c.is_empty()) {
-        press(cx, c);
-    }
+    press(cx, "escape");
+    frame().await;
     let dir = tempfile::tempdir().unwrap();
     let vault_dir = tempfile::tempdir().unwrap();
     let vault_path = vault_dir.path().join("test.temvault");
@@ -47,19 +65,6 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
     let (started, writing) = tokio::sync::oneshot::channel();
     let (resume, paused) = tokio::sync::oneshot::channel();
     let (address, username, password, finished) = desktop_server(Some((started, paused)));
-    dialog.update(cx, |dialog, cx| {
-        assert_eq!(dialog.address, "example.test");
-        dialog.edit(0..0, "user@", cx);
-        assert!(dialog.invalid);
-        assert_eq!(dialog.address, "example.test");
-        let end = dialog.address.len();
-        dialog.terminal.keepalive = Some(0);
-        dialog.edit(end..end, ":2222", cx);
-        assert!(!dialog.invalid);
-        assert!(dialog.terminal.is_empty());
-    });
-    press(cx, "escape");
-    frame().await;
     crate::bookmarks::desktop_test::select_saved_host(handle, cx, dir.path(), &address, username)
         .await;
     let dialog = handle
@@ -266,23 +271,22 @@ pub(crate) async fn exercise(handle: WindowHandle<Tem>, cx: &mut AsyncApp) {
         .expect("SSH connection was not released");
     dir.close().unwrap();
     println!("SSH login, resize, disconnect, fresh session and local isolation OK");
-    press(cx, "ctrl-shift-h");
-    frame().await;
-    let dialog = handle
-        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
+    handle
+        .update(cx, |tem, w, cx| {
+            tem.show_ssh_dialog(ShellPlacement::Pane, w, cx, |dialog, cx| {
+                dialog.address = "example.test:22".into();
+                dialog.state = State::Done(Err(Failure::Changed {
+                    saved: format!("SHA256:{}", "A".repeat(43)),
+                    received: format!("SHA256:{}", "B".repeat(43)),
+                }));
+                dialog.decide(true, cx);
+                assert!(matches!(
+                    dialog.state,
+                    State::Done(Err(Failure::Changed { .. }))
+                ));
+            });
+        })
         .unwrap();
-    dialog.update(cx, |dialog, cx| {
-        dialog.state = State::Done(Err(Failure::Changed {
-            saved: format!("SHA256:{}", "A".repeat(43)),
-            received: format!("SHA256:{}", "B".repeat(43)),
-        }));
-        dialog.decide(true, cx);
-        assert!(matches!(
-            dialog.state,
-            State::Done(Err(Failure::Changed { .. }))
-        ));
-        cx.notify();
-    });
     frame().await;
     press(cx, "escape");
     handle
@@ -305,21 +309,29 @@ async fn rejected_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, mode: Opti
     let host = tabs::saved_host(false).await;
     let vault = host.vault.unwrap();
     let b = host.bookmark;
+    let address = format!("{}@{}", b.username, b.address);
     let slot = Scope::Direct.slot(&b.address, &b.username, None).unwrap();
     let expired = "expired test credential";
     vault.set(&slot, &b.username, expired).unwrap();
-    let dialog = handle
+    handle
         .update(cx, |tem, w, cx| {
             tem.bookmark_test_root = Some(host.dir.path().to_owned());
             vault::activate(Some(vault), cx);
             if let Some(mode) = mode {
-                tem.connect_bookmark(b, mode, w, cx);
-            } else {
-                // Even an unlocked vault and matching username must not trigger URI autologin.
-                tem.connect_uri(b, w, cx);
+                tem.connect_bookmark(b, mode, ShellPlacement::Pane, w, cx);
             }
-            tem.host_dialog.clone().unwrap()
         })
+        .unwrap();
+    if mode.is_none() {
+        // Even an unlocked vault and matching username must not trigger URI autologin.
+        enter_address(handle, cx, &address).await;
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+        dispatch(handle, cx, "enter");
+    }
+    let dialog = handle
+        .update(cx, |tem, _, _| tem.host_dialog.clone().unwrap())
         .unwrap();
     if mode != Some(LoginMode::Automatic) {
         for _ in 0..80 {
@@ -378,13 +390,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
         network::{Panel, Title},
     };
     use crate::ssh::auth_tests::routing::{TARGET, desktop_jump};
-    let press = |cx: &mut AsyncApp, key: &'static str| {
-        AnyWindowHandle::from(handle)
-            .update(cx, |_, w, cx| {
-                w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx)
-            })
-            .unwrap();
-    };
+    let press = |cx: &mut AsyncApp, key: &'static str| dispatch(handle, cx, key);
     let executor = cx.background_executor().clone();
     let frame = || executor.timer(Duration::from_millis(70));
     let dir = tempfile::tempdir().unwrap();
@@ -440,7 +446,7 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
                     }),
                     ..Default::default()
                 };
-                tem.connect_bookmark(bookmark, LoginMode::Automatic, w, cx);
+                tem.connect_bookmark(bookmark, LoginMode::Automatic, ShellPlacement::Pane, w, cx);
                 let dialog = tem.host_dialog.as_ref().unwrap().read(cx);
                 assert!(
                     dialog.bookmarked
@@ -454,9 +460,14 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
             .unwrap();
     } else {
         handle
-            .update(cx, |tem, _, cx| tem.set_files_open(true, cx))
+            .update(cx, |tem, _, cx| {
+                tem.set_files_open(true, cx);
+                tem.bookmark_test_root = Some(dir.path().to_owned());
+            })
             .unwrap();
-        press(cx, "ctrl-shift-h");
+        enter_address(handle, cx, &format!("{}@{TARGET}", server.username)).await;
+        frame().await;
+        press(cx, "ctrl-j");
     }
     frame().await;
     let dialog = handle
@@ -472,26 +483,21 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
         panic!("jump login did not reach expected step");
     };
     if !bookmarked {
-        // A target entered before switching routes must not become the jump login.
+        // The address bar's destination must not become the jump login.
         dialog.update(cx, |d, cx| {
-            d.store = Some(HostStore::new(dir.path().join("host-keys")));
-            d.edit(0..0, TARGET, cx);
-        });
-        press(cx, "ctrl-j");
-        frame().await;
-        dialog.update(cx, |d, cx| {
-            assert!(matches!(d.route, Route::Jump { .. }) && d.address.is_empty());
+            assert!(matches!(d.state, State::JumpAddress) && d.address.is_empty());
+            assert!(matches!(&d.route, Route::Jump { destination, .. } if destination == TARGET));
+            d.edit(0..0, "user@jump", cx);
+            assert!(d.invalid && d.address.is_empty());
             d.edit(0..0, &server.address, cx);
+            assert!(!d.invalid);
         });
+        press(cx, "enter");
     }
     for (address, secret) in [
         (&*server.address, &server.password),
         (TARGET, &server.target_password),
     ] {
-        if !bookmarked {
-            wait(cx, |d| matches!(d.state, State::Input)).await;
-            press(cx, "enter");
-        }
         wait(cx, |d| matches!(d.state, State::Confirm(_))).await;
         dialog.update(cx, |d, _| assert_eq!(d.address, address));
         press(cx, "ctrl-enter");
@@ -502,12 +508,14 @@ async fn jump_login(handle: WindowHandle<Tem>, cx: &mut AsyncApp, bookmarked: bo
         wait(cx, |d| matches!(d.state, State::Done(Ok(Verified::Saved)))).await;
         press(cx, "enter");
         wait(cx, |d| matches!(d.state, State::Login)).await;
-        dialog.update(cx, |d, cx| {
-            assert_eq!(d.login.selection(), 0..0);
-            d.login.edit(None, server.username);
-            cx.notify();
-        });
-        press(cx, "enter");
+        if address != TARGET {
+            dialog.update(cx, |d, cx| {
+                assert_eq!(d.login.selection(), 0..0);
+                d.login.edit(None, server.username);
+                cx.notify();
+            });
+            press(cx, "enter");
+        }
         dialog.update(cx, |d, cx| {
             assert!(d.login.text_for_range(0..1).is_none());
             d.login.edit(None, secret);

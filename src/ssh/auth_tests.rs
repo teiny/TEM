@@ -33,6 +33,8 @@ enum Terminal {
     DenyPty,
     DenyShell,
     Echo(u8),
+    #[cfg(windows)]
+    EchoWithEarlyBanner(u8),
 }
 
 #[derive(Clone)]
@@ -162,8 +164,17 @@ impl server::Handler for Connection {
         id: ChannelId,
         session: &mut server::Session,
     ) -> Result<(), Self::Error> {
-        let (Terminal::Echo(number), Some((cols, rows))) = (self.terminal, self.size) else {
+        let Some((cols, rows)) = self.size else {
             return session.channel_failure(id);
+        };
+        let number = match self.terminal {
+            Terminal::Echo(number) => number,
+            #[cfg(windows)]
+            Terminal::EchoWithEarlyBanner(number) => {
+                session.data(id, format!("{}\r\n", tabs::EARLY_SHELL_BANNER))?;
+                number
+            }
+            _ => return session.channel_failure(id),
         };
         self.shell = Some(id);
         session.channel_success(id)?;

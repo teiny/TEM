@@ -66,7 +66,7 @@ pub(crate) async fn exercise(
             })
             .unwrap();
     };
-    let click = |cx: &mut AsyncApp, x, y, modifiers| {
+    let mouse_click = |cx: &mut AsyncApp, x, y, modifiers, button, click_count| {
         AnyWindowHandle::from(handle)
             .update(cx, |_, window, cx| {
                 // A completed async update need not have painted its new hitboxes
@@ -78,8 +78,8 @@ pub(crate) async fn exercise(
                     PlatformInput::MouseDown(MouseDownEvent {
                         position,
                         modifiers,
-                        button: MouseButton::Left,
-                        click_count: 1,
+                        button,
+                        click_count,
                         ..Default::default()
                     }),
                     cx,
@@ -88,13 +88,19 @@ pub(crate) async fn exercise(
                     PlatformInput::MouseUp(MouseUpEvent {
                         position,
                         modifiers,
-                        button: MouseButton::Left,
-                        click_count: 1,
+                        button,
+                        click_count,
                     }),
                     cx,
                 );
             })
             .unwrap();
+    };
+    let click = |cx: &mut AsyncApp, x, y, modifiers| {
+        mouse_click(cx, x, y, modifiers, MouseButton::Left, 1);
+    };
+    let right_click = |cx: &mut AsyncApp, x, y| {
+        mouse_click(cx, x, y, Modifiers::none(), MouseButton::Right, 1);
     };
     let executor = cx.background_executor().clone();
     let frame = || executor.timer(Duration::from_millis(100));
@@ -144,9 +150,23 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     wait(cx, "").await;
-    // Hit the first local directory through the rendered list.
+    // A single click selects the local directory, and a double click enters it.
     frame().await;
     click(cx, 105., title + 101., Modifiers::none());
+    handle
+        .update(cx, |tem, _, _| {
+            assert_eq!(tem.local_files.path, Some(Location::Local(local.clone())));
+            assert_eq!(*tem.local_files.selected, BTreeSet::from([0]));
+        })
+        .unwrap();
+    mouse_click(
+        cx,
+        105.,
+        title + 101.,
+        Modifiers::none(),
+        MouseButton::Left,
+        2,
+    );
     handle
         .update(cx, |tem, window, cx| {
             assert!(tem.files_open && tem.layout(window).grid.cols < original.cols);
@@ -171,15 +191,17 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     wait(cx, "").await;
-    // Select the three files below the subdirectory, then use the upload button.
+    // Right-clicking one of the three selected files keeps the whole batch.
     frame().await;
     click(cx, 105., title + 125., Modifiers::none());
     click(cx, 105., title + 149., Modifiers::control());
     click(cx, 105., title + 173., Modifiers::control_shift());
+    right_click(cx, 105., title + 149.);
     handle
         .update(cx, |tem, _, _| {
             assert_eq!(tem.local_files.path, Some(Location::Local(local)));
             assert_eq!(tem.local_files.selected.len(), batch.len());
+            assert!(tem.local_files.menu.is_some());
             assert_eq!(
                 tem.remote.as_ref().unwrap().files.path,
                 Some(Location::Remote("/".into()))
@@ -187,7 +209,7 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     frame().await;
-    click(cx, 293., title + 50., Modifiers::none());
+    click(cx, 120., title + 165., Modifiers::none());
     // Hold the second WRITE until the actual window displays progress and
     // the SSH terminal receives an echo with the queue collapsed.
     writing.await.unwrap();
@@ -386,7 +408,7 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     wait(cx, "").await;
-    click(cx, 304., title + 101., Modifiers::none());
+    click(cx, 105., title + 101., Modifiers::none());
     handle
         .update(cx, |tem, _, _| {
             assert_eq!(tem.local_files.path, Some(Location::Local(source)));
@@ -431,19 +453,17 @@ pub(crate) async fn exercise(
         })
         .unwrap();
     let remote_top = (title + 35. + bottom) / 2.;
-    click(
-        cx,
-        304.,
-        // This fixture also displays the skipped-name warning above the rows.
-        remote_top + 84. + index as f32 * 24.,
-        Modifiers::none(),
-    );
+    // This fixture also displays the skipped-name warning above the rows.
+    let remote_row = remote_top + 84. + index as f32 * 24.;
+    right_click(cx, 105., remote_row);
     handle
         .update(cx, |tem, _, _| {
-            assert!(tem.remote.as_ref().unwrap().files.selected.contains(&index));
+            let pane = &tem.remote.as_ref().unwrap().files;
+            assert_eq!(*pane.selected, BTreeSet::from([index]));
+            assert!(pane.menu.is_some());
         })
         .unwrap();
-    click(cx, 293., remote_top + 15., Modifiers::none());
+    click(cx, 120., remote_row + 43., Modifiers::none());
     wait(cx, "").await;
     let received = output.join(folder);
     assert!(received.join("空目录").is_dir());
@@ -461,7 +481,7 @@ pub(crate) async fn exercise(
             tem.layout(w).queue_height
         })
         .unwrap();
-    println!("Recursive folder checkboxes, empty folders, nested paths and single-file retry OK");
+    println!("Recursive transfer from selected folders, nested paths and single-file retry OK");
     handle
         .update(cx, |tem, _, cx| {
             enter(tem, Side::Remote, "受限", cx);

@@ -41,6 +41,21 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
         })
         .unwrap();
     press(handle, cx, "ctrl-,").await;
+    let parent = dir.path().join("另一份配置");
+    std::fs::create_dir(&parent).unwrap();
+    handle
+        .update(cx, |ws, w, cx| {
+            let Page::Settings(page) = &ws.tabs[ws.active].current().read(cx).page else {
+                panic!("missing settings")
+            };
+            page.clone().update(cx, |page, cx| {
+                let query = "Profile Directory";
+                page.replace_text_in_range(None, query, w, cx);
+                page.exercise_profile_directory(&parent, cx);
+                page.replace_text_in_range(Some(0..query.len()), "", w, cx);
+            });
+        })
+        .unwrap();
     let local = point(px(100.), px(249.));
     splits::pointer(handle, cx, local, local);
     let cmd = point(px(507.), px(245.));
@@ -86,14 +101,13 @@ pub(super) async fn exercise(bounds: Bounds<Pixels>, cx: &mut AsyncApp) {
     // Settings must return to a real terminal for a connection.
     press(handle, cx, "ctrl-shift-h").await;
     handle
-        .update(cx, |ws, _, cx| {
+        .update(cx, |ws, w, cx| {
             let pane = ws.tabs[ws.active].current().read(cx);
-            assert!(matches!(pane.page, Page::Terminal) && pane.host_dialog.is_some());
+            assert!(matches!(pane.page, Page::Terminal));
+            assert!(pane.address_bar.read(cx).is_focused(w) && pane.host_dialog.is_none());
         })
         .unwrap();
     press(handle, cx, "escape").await;
-    press(handle, cx, "ctrl-shift-w").await;
-    press(handle, cx, "ctrl-shift-w").await;
     enter(handle, cx, "echo settings-returned");
     press(handle, cx, "enter").await;
     wait(
