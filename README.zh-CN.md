@@ -51,8 +51,8 @@ TEM 1.1.0 支持 Windows 11 x64，需要 Windows PowerShell 5.1 和 Direct3D 11�
 | --- | --- |
 | [Windows 安装版（.msi）](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-x64.msi) | 为当前用户安装后，从开始菜单打开 **TEM**。如需卸载，打开 **设置 → 应用 → 已安装的应用**。 |
 | [Windows 便携版（.zip）](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-windows-x64-portable.zip) | 解压后保留 `tem.exe` 旁自带的 `.tem`，直接打开 `tem.exe`。 |
-| [源码包（.zip）](https://github.com/teiny/TEM/releases/download/v1.1.0/TEM-1.1.0-source.zip) | 如需自行构建，可以下载并解压源码。 |
-| [SHA-256 校验文件](https://github.com/teiny/TEM/releases/download/v1.1.0/SHA256SUMS.txt) | 用 `Get-FileHash -Algorithm SHA256 <文件>` 计算下载文件的哈希值，再与清单比对。 |
+| [源码（.zip）](https://github.com/teiny/TEM/archive/refs/tags/v1.1.0.zip) | 解压 GitHub 根据 `v1.1.0` 标签生成的源码归档，即可自行构建。 |
+| [SHA-256 校验文件](https://github.com/teiny/TEM/releases/download/v1.1.0/SHA256SUMS.txt) | 用 `Get-FileHash -Algorithm SHA256 <文件>` 校验安装包或便携 ZIP。 |
 
 Windows 发布文件中的程序尚未签名，运行前请核对来源和 SHA-256。
 TEM 默认在 `%LOCALAPPDATA%\TEM\.tem` 保存书签、凭据库、信任的主机公钥和应用设置。如需使用其他目录，请参阅[选择配置目录](#选择配置目录)。

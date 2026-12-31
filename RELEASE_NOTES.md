@@ -19,8 +19,8 @@ Both packages support Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11
 | --- | --- |
 | `TEM-1.1.0-x64.msi` | Install for the current user and launch from Start. |
 | `TEM-1.1.0-windows-x64-portable.zip` | Extract the ZIP and open `tem.exe` with the included `.tem` folder beside it. |
-| `TEM-1.1.0-source.zip` | Browse or build the source for this release. |
-| `SHA256SUMS.txt` | Check the downloaded files against their SHA-256 hashes. The Windows binaries are unsigned. |
+| Source code (ZIP or TAR.GZ) | Download the archive GitHub generates from the `v1.1.0` tag. |
+| `SHA256SUMS.txt` | Check the installer and portable ZIP against their SHA-256 hashes. The Windows binaries are unsigned. |
 
 Read the [first connection and transfer guide](https://github.com/teiny/TEM/blob/v1.1.0/README.md#first-connection-and-transfer) or the [profile directory guide](https://github.com/teiny/TEM/blob/v1.1.0/README.md#choose-a-profile-directory).
 
@@ -41,7 +41,7 @@ TEM 1.1.0 简化了 SSH 连接入口和文件选取操作，并支持配置随�
 | --- | --- |
 | `TEM-1.1.0-x64.msi` | 为当前用户安装，从开始菜单启动。 |
 | `TEM-1.1.0-windows-x64-portable.zip` | 解压后保留随包的 `.tem` 文件夹，直接打开 `tem.exe`。 |
-| `TEM-1.1.0-source.zip` | 查看或构建本版本的源码。 |
-| `SHA256SUMS.txt` | 用 SHA-256 清单核对下载文件。Windows 程序尚未签名。 |
+| 源码（ZIP 或 TAR.GZ） | 下载 GitHub 根据 `v1.1.0` 标签生成的源码归档。 |
+| `SHA256SUMS.txt` | 用 SHA-256 清单核对安装包和便携 ZIP。Windows 程序尚未签名。 |
 
 使用方法请参阅[首次连接与传输指南](https://github.com/teiny/TEM/blob/v1.1.0/README.zh-CN.md#首次连接与传输)和[配置目录说明](https://github.com/teiny/TEM/blob/v1.1.0/README.zh-CN.md#选择配置目录)。
