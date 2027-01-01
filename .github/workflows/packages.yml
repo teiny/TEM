@@ -243,7 +243,13 @@ jobs:
           ditto "$scratch/mount/TEM.app" "$app"
           hdiutil detach "$scratch/mount"
           mounted=false
-          xcrun lipo "$app/Contents/MacOS/tem" -verify_arch arm64 x86_64
+          # Apple and LLVM lipo parse -verify_arch arguments differently.
+          archs=$(xcrun lipo -archs "$app/Contents/MacOS/tem")
+          echo "TEM architectures: $archs"
+          case "$(echo "$archs" | xargs)" in
+            "arm64 x86_64"|"x86_64 arm64") ;;
+            *) echo "Expected a Universal 2 executable" >&2; exit 1 ;;
+          esac
           codesign --verify --strict --all-architectures "$app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = 15.0
           test -f "$app/Contents/Resources/Licenses/LICENSE"

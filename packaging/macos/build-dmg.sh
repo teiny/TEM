@@ -71,7 +71,11 @@ mkdir -p "$contents/MacOS" "$arm64_licenses" "$x86_64_licenses" "$iconset"
 
 universal_executable="$contents/MacOS/tem"
 xcrun lipo -create "$arm64_executable" "$x86_64_executable" -output "$universal_executable"
-xcrun lipo "$universal_executable" -verify_arch arm64 x86_64
+archs=$(xcrun lipo -archs "$universal_executable")
+case "$(echo "$archs" | xargs)" in
+    "arm64 x86_64"|"x86_64 arm64") ;;
+    *) fail "Expected a Universal 2 executable, got: $archs" ;;
+esac
 for architecture in arm64 x86_64; do
     build_version=$(xcrun vtool -arch "$architecture" -show-build "$universal_executable")
     platform=$(awk '$1 == "platform" { print $2 }' <<<"$build_version")
