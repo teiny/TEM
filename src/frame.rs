@@ -45,6 +45,8 @@ pub(crate) fn options(title: &'static str, bounds: Bounds<Pixels>) -> WindowOpti
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
         window_decorations: Some(WindowDecorations::Client),
         #[cfg(target_os = "linux")]
+        app_id: Some("io.github.teiny.tem".into()),
+        #[cfg(target_os = "linux")]
         icon: Some(
             image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/tem.png")))
                 .expect("valid TEM X11 icon")

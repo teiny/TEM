@@ -58,8 +58,6 @@ TEM 1.1.0 supports Windows 11 x64 with Windows PowerShell 5.1 and Direct3D 11. B
 The Windows binaries are unsigned. Use `Get-FileHash -Algorithm SHA256 <file>` and compare the result with the SHA-256 digest shown next to the file on the [GitHub release page](https://github.com/teiny/TEM/releases/tag/v1.1.0).
 TEM normally uses `%LOCALAPPDATA%\TEM\.tem` for bookmarks, the credential vault, trusted host keys and settings. To use a different folder, see [Choose a profile directory](#choose-a-profile-directory).
 
-macOS and Linux release packages are planned for future versions. They currently have development builds and tests in CI.
-
 ### Build the Windows packages
 
 Install the Windows build tools below and run these commands in PowerShell at the repository root.
@@ -72,6 +70,21 @@ cargo build --release --locked
 ./packaging/windows/build-msi.ps1
 ./packaging/windows/build-portable.ps1
 ```
+
+## Linux and macOS packages for 1.1.1
+
+The [releases page](https://github.com/teiny/TEM/releases) lists published packages. The 1.1.1 release targets the following desktop systems. Neither package requires Rust to run.
+
+| Package | Target systems | How to install |
+| --- | --- | --- |
+| `TEM-1.1.1-linux-amd64.deb` | Ubuntu Desktop 24.04 LTS and 26.04 LTS, x86-64 (amd64), with Vulkan support | In the download directory, run `sudo apt install ./TEM-1.1.1-linux-amd64.deb`, then open **TEM** from the applications menu. Uninstall with `sudo apt remove tem`. |
+| `TEM-1.1.1-macos-universal.dmg` | macOS 15 and 26 on Apple Silicon and Intel, and macOS 27 on Apple Silicon | Open the disk image, drag **TEM.app** to **Applications**, then open it from Applications. |
+
+Compare the downloaded package’s SHA-256 hash with the digest shown under **Assets** on the release page. Use `sha256sum <file>` on Linux or `shasum -a 256 <file>` on macOS.
+
+**macOS first launch.** The 1.1.1 app has an ad hoc signature. It has no Developer ID signature or Apple notarization. If macOS blocks the first launch because it cannot verify the developer, check the source and digest first. Only if you trust the app, go to **System Settings → Privacy & Security → Open Anyway**. See [Apple’s guidance](https://support.apple.com/en-us/102445).
+
+The [packaging workflow](.github/workflows/packages.yml) shows the build commands and produces test packages. For macOS distribution, the [DMG build script](packaging/macos/build-dmg.sh) accepts `TEM_MACOS_SIGNING_IDENTITY` and `TEM_MACOS_NOTARY_PROFILE` for Developer ID signing and Apple notarization.
 
 ## Build and run
 
@@ -500,7 +513,7 @@ edits a file, resizes the terminal and verifies the saved contents.
 
 ## Project resources
 
-[1.1.0 release notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
+[1.1.1 release notes](RELEASE_NOTES.md#english) · [Contributing](CONTRIBUTING.md#english) · [Report a security issue](SECURITY.md#english)
 
 ## License
 

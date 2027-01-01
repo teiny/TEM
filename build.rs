@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .expect("embed the TEM application icon");
         }
         "linux" => fs::write(out.join("tem.png"), render(64)?)?,
+        "macos" => fs::write(out.join("tem.png"), render(1024)?)?,
         _ => {}
     }
     Ok(())
