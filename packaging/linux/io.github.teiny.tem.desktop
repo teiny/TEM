@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TEM
+Comment=Local terminals, SSH sessions, and SFTP file transfers
+Comment[zh_CN]=本地终端、SSH 会话和 SFTP 文件传输
+Exec=/usr/bin/tem
+Icon=io.github.teiny.tem
+Terminal=false
+Categories=System;TerminalEmulator;

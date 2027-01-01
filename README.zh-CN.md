@@ -56,8 +56,6 @@ TEM 1.1.0 支持 Windows 11 x64，需要 Windows PowerShell 5.1 和 Direct3D 11�
 Windows 程序尚未签名。请用 `Get-FileHash -Algorithm SHA256 <文件>` 计算哈希，并与 [GitHub 发布页面](https://github.com/teiny/TEM/releases/tag/v1.1.0) 对应附件旁的 SHA-256 摘要核对。
 TEM 默认在 `%LOCALAPPDATA%\TEM\.tem` 保存书签、凭据库、信任的主机公钥和应用设置。如需使用其他目录，请参阅[选择配置目录](#选择配置目录)。
 
-macOS 和 Linux 的正式发布包列入后续计划，目前在持续集成（CI）中进行开发构建和测试。
-
 ### 构建 Windows 发布包
 
 请先安装下文所列的 Windows 构建工具，再在仓库根目录通过 PowerShell 执行以下命令。
@@ -70,6 +68,21 @@ cargo build --release --locked
 ./packaging/windows/build-msi.ps1
 ./packaging/windows/build-portable.ps1
 ```
+
+## 1.1.1 的 Linux 和 macOS 发布包
+
+已发布的文件可在 [GitHub 发布页面](https://github.com/teiny/TEM/releases) 下载。1.1.1 面向下列桌面系统，两个包运行时均无需 Rust。
+
+| 发布包 | 目标系统 | 安装方式 |
+| --- | --- | --- |
+| `TEM-1.1.1-linux-amd64.deb` | Ubuntu Desktop 24.04 LTS 和 26.04 LTS，x86-64（amd64），需支持 Vulkan | 在下载目录运行 `sudo apt install ./TEM-1.1.1-linux-amd64.deb`，然后从应用菜单打开 **TEM**。用 `sudo apt remove tem` 卸载。 |
+| `TEM-1.1.1-macos-universal.dmg` | macOS 15、26 支持 Apple Silicon 和 Intel，macOS 27 支持 Apple Silicon | 打开磁盘映像，将 **TEM.app** 拖入 **应用程序**，再从应用程序打开。 |
+
+请将下载文件的 SHA-256 与发布页面 **Assets** 中对应附件的摘要核对。Linux 可用 `sha256sum <文件>`，macOS 可用 `shasum -a 256 <文件>`。
+
+**macOS 首次打开**时，系统可能提示无法验证开发者。1.1.1 的应用仅使用临时签名，未经 Developer ID 签名和 Apple 公证。请先核对来源和摘要，仅在信任该应用时，前往「系统设置 → 隐私与安全性」选择「仍要打开」。详见 [Apple 的说明](https://support.apple.com/zh-cn/102445)。
+
+[打包工作流](.github/workflows/packages.yml)包含构建命令并生成测试包。正式分发 macOS 包时，[DMG 打包脚本](packaging/macos/build-dmg.sh)可通过 `TEM_MACOS_SIGNING_IDENTITY` 和 `TEM_MACOS_NOTARY_PROFILE` 使用 Developer ID 签名并提交 Apple 公证。
 
 ## 构建与运行
 
@@ -384,7 +397,7 @@ cargo test --locked --bin tem ssh::vim_tests::vim_over_ssh -- --ignored --exact
 
 ## 项目资料
 
-[1.1.0 发布说明](RELEASE_NOTES.md#简体中文) · [贡献指南](CONTRIBUTING.md#简体中文) · [私密反馈安全问题](SECURITY.md#简体中文)
+[1.1.1 发布说明](RELEASE_NOTES.md#简体中文) · [贡献指南](CONTRIBUTING.md#简体中文) · [私密反馈安全问题](SECURITY.md#简体中文)
 
 ## 开源协议
 
